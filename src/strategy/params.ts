@@ -275,7 +275,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   maxDelta: 0.65,
   // One strike out of the money: a ₹10 stop leaves ~25 index points instead of ~20 at 0.5.
   targetDelta: 0.4,
-  maxIvToHv: 1.4,
+  // 45-session backtest (2026-11-23): 1.8 made +₹35,626 against +₹29,627 at 1.4. On sharp falls
+  // put prices swell to 1.4–1.8× normal swings, and 1.4 skipped those puts; 1.8 still skips the
+  // most overpriced.
+  maxIvToHv: 1.8,
   maxSpreadPct: 1,
   minPremium: 20,
   minOptionOi: 10_000,
@@ -380,7 +383,7 @@ export const PARAM_LIMITS: Record<TunableParam, ParamLimit> = {
     step: 2,
     label: 'Fear-index rise (%) that blocks calls',
   },
-  maxIvToHv: { min: 1.1, max: 1.4, step: 0.1, label: 'Most expensive option allowed (IV/HV)' },
+  maxIvToHv: { min: 1.1, max: 2, step: 0.1, label: 'Most expensive option allowed (IV/HV)' },
   rsiChaseLimit: { min: 65, max: 85, step: 5, label: 'Momentum level treated as chasing' },
   newsLookbackMinutes: {
     min: 15,

@@ -165,7 +165,53 @@ describe('expiry and futures selection', () => {
   });
 });
 
+/**
+ * 21 daily closes that alternate up and down by the same move, so the index's normal swings
+ * (20-day historical volatility) come out at `hv` a year.
+ */
+function dailyWithSwings(hv: number) {
+  const move = hv / (Math.sqrt(252) * Math.sqrt(20 / 19));
+  let close = 25_000;
+  return Array.from({ length: 21 }, (_, day) => {
+    if (day > 0) {
+      close *= Math.exp(day % 2 === 0 ? move : -move);
+    }
+    const d = `2026-09-${String(day + 1).padStart(2, '0')}`;
+    return { d, o: close, h: close, l: close, c: close, v: 0 };
+  });
+}
+
 describe('buildCandidates', () => {
+  it('buys options up to 1.8× normal market swings, and skips dearer ones', () => {
+    // The chain is priced at 12% volatility: 1.6× swings of 7.5%, 2.0× swings of 6%.
+    const chain = nearMoney();
+    const build = (hv: number, params: StrategyParams = DEFAULT_STRATEGY) =>
+      buildCandidates(
+        {
+          chain,
+          index: 'NIFTY',
+          side: 'CE',
+          spot: 25_000,
+          step: 50,
+          todayYmd: '2026-10-21',
+          indexDaily: dailyWithSwings(hv),
+        },
+        params,
+      );
+    expect(DEFAULT_STRATEGY.maxIvToHv).toBe(1.8);
+    const fair = build(0.075);
+    expect(fair.candidates.length).toBeGreaterThan(0);
+    expect(fair.candidates[0]?.ivToHv).toBeGreaterThan(1.5);
+    expect(fair.candidates[0]?.ivToHv).toBeLessThan(1.7);
+    // The limit before 2026-11-23 skipped the same options.
+    expect(build(0.075, { ...DEFAULT_STRATEGY, maxIvToHv: 1.4 }).candidates).toEqual([]);
+    const dear = build(0.06);
+    expect(dear.candidates).toEqual([]);
+    expect(dear.rejected.map((item) => item.reason)).toContain(
+      'expensive compared with normal market swings',
+    );
+  });
+
   it('keeps liquid, fairly priced strikes near the money, at-the-money first under the earlier rules', () => {
     const { candidates, rejected } = candidatesFor(
       [
