@@ -317,7 +317,7 @@ describe('decideEntry', () => {
     ['once the day is in profit', { day: { ...quietDay, netPnlInr: 450 } }, 'day-in-profit'],
     [
       'soon after an exit',
-      { day: { ...quietDay, lastExitAt: new Date(now.getTime() - 10 * 60_000) } },
+      { day: { ...quietDay, lastExitAt: new Date(now.getTime() - 5 * 60_000) } },
       'cooldown',
     ],
     ['with two opposing signals', { votes: { breadth: -1, globalMood: -1 } }, 'too-many-opposing'],
@@ -1203,6 +1203,17 @@ describe('entry limits with the defaults (2026-11-23)', () => {
   it('stops for the day after the third losing trade, not the second', () => {
     expect(buyAt('11:00', { ...quietDay, trades: 2, losingTrades: 2 })).toBe('BUY');
     expect(buyAt('11:00', { ...quietDay, trades: 3, losingTrades: 3 })).toBe('SKIP');
+  });
+
+  it('waits 10 minutes after a sale, and still takes at most 3 trades a day', () => {
+    const soldAt = (minutesAgo: number) => ({
+      ...quietDay,
+      trades: 1,
+      lastExitAt: new Date(ist('2026-10-21', '11:00').getTime() - minutesAgo * 60_000),
+    });
+    expect(buyAt('11:00', soldAt(9))).toBe('SKIP');
+    expect(buyAt('11:00', soldAt(10))).toBe('BUY');
+    expect(buyAt('11:00', { ...quietDay, trades: 3 })).toBe('SKIP');
   });
 
   it('keeps trading however much the day is up', () => {

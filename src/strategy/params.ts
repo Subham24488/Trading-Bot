@@ -233,7 +233,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   maxLosingTradesPerDay: 3,
   // Off since 2026-11-23 (was ₹1,500).
   dayProfitLockInr: null,
-  cooldownMinutes: 30,
+  // 45-session backtest (2026-11-23): 10 minutes made +₹34,958 against +₹35,626 at 30, with a
+  // smaller worst day (−₹1,760 against −₹2,150).
+  cooldownMinutes: 10,
   // Stopped trades never showed a profit; the one deep dip that recovered bottomed at −16%.
   stopLossPct: 20,
   // The premium moves ~70× the index in %, so 0.25% cost −17% on 2026-11-09; 0.15% ≈ −10%.
