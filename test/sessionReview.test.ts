@@ -31,7 +31,8 @@ const { reviewTradingSessions } = await import('../src/review/sessionReview.js')
 const { MOMENTUM_RULES } = await import('./marketFixtures.js');
 
 /** The analyses below were written for the earlier rules; the last what-if uses the defaults. */
-const params = MOMENTUM_RULES;
+// The ledger scenarios below step the news block down from 60 minutes.
+const params = { ...MOMENTUM_RULES, newsLookbackMinutes: 60 };
 
 function ist(time: string, ymd = '2026-10-21'): Date {
   return new Date(`${ymd}T${time}:00+05:30`);
