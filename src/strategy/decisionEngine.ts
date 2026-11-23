@@ -34,6 +34,7 @@ export const GATE_IDS = [
   'signals-disagree',
   'against-day-average',
   'fifteen-minute-candle-against',
+  'no-clear-trend',
 ] as const;
 
 export type GateId = (typeof GATE_IDS)[number];
@@ -190,7 +191,11 @@ function readingGates(
   if (!reading.coreDataOk) {
     gates.push('data-missing');
   }
-  if (reading.expiryToday && minute > params.expiryDayLastEntryMinute) {
+  if (
+    reading.expiryToday &&
+    params.expiryDayLastEntryMinute !== null &&
+    minute > params.expiryDayLastEntryMinute
+  ) {
     gates.push('expiry-day-cutoff');
   }
   // Calls only while the index is above its 20-day average close, puts only while below it.
@@ -209,18 +214,23 @@ function readingGates(
     side !== null && reading.trendDayEntry?.side === side ? reading.trendDayEntry : null;
   const trigger = trendEntry?.trigger ?? null;
   if (pullback) {
-    // A clear 15-minute trend and the price back near value (VWAP or the 21-bar average); when
-    // the votes agree strongly, a shallower pullback will do.
+    // A clear 15-minute trend picks the side; without one there is nothing to trade.
     const agreement = side === null ? 0 : reading.score * (side === 'CE' ? 1 : -1);
-    const maxGap =
-      agreement >= params.chart.strongTrendScore
-        ? params.chart.strongTrendMaxValueGapAtr
-        : params.chart.maxValueGapAtr;
-    const gap = chart?.valueGapAtr ?? null;
-    // On a trend day a shallow dip (to the 9-candle average, or a higher low) is pullback enough.
-    const shallow = trendEntry?.shallowPullback ?? null;
-    if (!trigger && !shallow && (side === null || gap === null || gap > maxGap)) {
-      gates.push('no-pullback');
+    if (side === null) {
+      gates.push('no-clear-trend');
+    } else if (params.requirePullback) {
+      // The price back near value (VWAP or the 21-bar average); when the votes agree strongly, a
+      // shallower pullback will do.
+      const maxGap =
+        agreement >= params.chart.strongTrendScore
+          ? params.chart.strongTrendMaxValueGapAtr
+          : params.chart.maxValueGapAtr;
+      const gap = chart?.valueGapAtr ?? null;
+      // On a trend day a shallow dip (to the 9-candle average, or a higher low) is pullback enough.
+      const shallow = trendEntry?.shallowPullback ?? null;
+      if (!trigger && !shallow && (gap === null || gap > maxGap)) {
+        gates.push('no-pullback');
+      }
     }
     // The 8 votes must lean the trade's way: entries against them lost 6 times out of 8.
     if (!trigger && side !== null && agreement < params.minAgreeingScore) {
@@ -435,7 +445,7 @@ export function decideEntry(
   if (input.day.losingTrades >= params.maxLosingTradesPerDay) {
     common.push('daily-loss-limit');
   }
-  if (input.day.netPnlInr > params.dayProfitLockInr) {
+  if (params.dayProfitLockInr !== null && input.day.netPnlInr > params.dayProfitLockInr) {
     common.push('day-in-profit');
   }
   if (

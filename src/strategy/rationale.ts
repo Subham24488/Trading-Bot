@@ -85,7 +85,7 @@ const GATE_TEXT: Record<GateId, (params: StrategyParams) => string> = {
     `we closed a trade less than ${p.cooldownMinutes} minutes ago and wait before trading again`,
   'data-missing': () => 'some market data we rely on was not available',
   'expiry-day-cutoff': (p) =>
-    `today is an expiry day and it is past ${formatClockTime(p.expiryDayLastEntryMinute)}, when prices often get stuck near popular levels`,
+    `today is an expiry day${p.expiryDayLastEntryMinute === null ? '' : ` and it is past ${formatClockTime(p.expiryDayLastEntryMinute)}`}, when prices often get stuck near popular levels`,
   'against-day-average': (p) =>
     `we buy calls only while the index is above its ${p.trendAverageDays}-day average price and puts only while it is below, and it is on the other side`,
   'weak-signal': (p) =>
@@ -110,7 +110,7 @@ const GATE_TEXT: Record<GateId, (params: StrategyParams) => string> = {
   'low-reward': (p) =>
     `the next level where the price may turn back is too close: the possible gain is less than ${p.chart.minRewardToRisk}× the loss at our stop`,
   'day-in-profit': (p) =>
-    `today's closed trades are already ${p.dayProfitLockInr > 0 ? `up more than ${formatInr(p.dayProfitLockInr)}` : 'in profit'}, so we stop for the day to keep it`,
+    `today's closed trades are already ${p.dayProfitLockInr !== null && p.dayProfitLockInr > 0 ? `up more than ${formatInr(p.dayProfitLockInr)}` : 'in profit'}, so we stop for the day to keep it`,
   'no-candle-confirmation': (p) =>
     `the last 5-minute candle did not confirm the move (we wait for one that closes strongly past the candle before it${p.entryMode === 'pullback' ? '' : ', on at least the usual volume'})`,
   'near-chart-level': () =>
@@ -125,6 +125,8 @@ const GATE_TEXT: Record<GateId, (params: StrategyParams) => string> = {
     `the 8 market signals lean the other way (we need at least ${p.minAgreeingScore} more pointing with the trade)`,
   'no-pullback': () =>
     "we buy only in a clear 15-minute trend once the price has come back to its average (today's average price or the 21-candle average), and it has not",
+  'no-clear-trend': () =>
+    'the 15-minute trend is flat, neither rising nor falling, so there is no side to trade',
 };
 
 /** Where a target level comes from, in everyday words. */
@@ -163,8 +165,8 @@ const PATTERN_TEXT: Partial<Record<CandlePatternName, string>> = {
 
 /**
  * "Chart: the last 5-minute candles show …; the 15-minute trend agrees." In pullback mode:
- * "Chart: the 15-minute trend is down and NIFTY came back to its average price; the last …".
- * Empty without a chart.
+ * "Chart: the 15-minute trend is down; the last …", and with `requirePullback` "…and NIFTY came
+ * back to its average price; the last …". Empty without a chart.
  */
 function chartText(reading: IndexReading, side: OptionSide, params: StrategyParams): string {
   const chart = reading.chart;
@@ -185,6 +187,12 @@ function chartText(reading: IndexReading, side: OptionSide, params: StrategyPara
   const shape = pattern
     ? `candles show ${pattern}`
     : `candle closed near its ${up ? 'high' : 'low'}, ${up ? 'above' : 'below'} the candle before`;
+  if (params.entryMode === 'pullback' && !params.requirePullback) {
+    return (
+      `Chart: the 15-minute trend is ${up ? 'up' : 'down'}; the last 5-minute ${shape}, ` +
+      `moving ${up ? 'up' : 'down'} with it. `
+    );
+  }
   if (params.entryMode === 'pullback') {
     const shallow = reading.trendDayEntry?.side === side ? reading.trendDayEntry.shallowPullback : null;
     if (shallow && (chart.valueGapAtr ?? Infinity) > params.chart.maxValueGapAtr) {

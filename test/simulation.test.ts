@@ -373,23 +373,19 @@ describe('simulated replay of a day', () => {
       expect(row.decidedAt).toEqual(row.asOf);
     }
     const actions = rows.map((row) => row.action);
-    // Flat from 09:30: one SKIP per 5-minute slot until the 10:20 breakout BUY.
+    // Flat from 09:30: one SKIP per 5-minute slot until the 10:10 BUY in the 15-minute uptrend
+    // (no pullback needed since 2026-11-23), before the 10:20 breakout.
     const skipsBefore = rows.slice(0, actions.indexOf('BUY'));
     expect(skipsBefore.map((row) => (row.decidedAt as Date).toISOString())).toEqual(
-      Array.from({ length: 10 }, (_, slot) =>
+      Array.from({ length: 8 }, (_, slot) =>
         new Date(ist(DAY, '09:30').getTime() + slot * 5 * 60_000 + 20_000).toISOString(),
       ),
     );
     const buyIndex = actions.indexOf('BUY');
     expect(rows[buyIndex]).toMatchObject({ symbol: BOUGHT });
-    expect(rows[buyIndex]?.decidedAt).toEqual(new Date(ist(DAY, '10:20').getTime() + 20_000));
+    expect(rows[buyIndex]?.decidedAt).toEqual(new Date(ist(DAY, '10:10').getTime() + 20_000));
     expect(rows[buyIndex]?.marketSnapshot).toMatchObject({
-      readings: [
-        {
-          trendDay: { side: 'CE' },
-          entryTrigger: { kind: 'breakout', name: "the last hour's high" },
-        },
-      ],
+      readings: [{ trendDay: { side: 'CE' } }],
     });
     // The open trade is fully reviewed every 5 minutes until it is sold.
     const exitIndex = actions.indexOf('EXIT');
@@ -443,7 +439,7 @@ describe('simulated replay of a day', () => {
     expect(firstHold).toMatchObject({
       simulationId: '00000000-0000-4000-8000-000000000002',
       symbol: BOUGHT,
-      at: '2026-10-21 10:25:20',
+      at: '2026-10-21 10:15:20',
     });
     expect(firstHold).toHaveProperty('pnlPct');
     const firstSkip = decisionLines[0]?.[0];
@@ -508,7 +504,7 @@ describe('SimulationService', () => {
       expect(first.decisions.BUY).toBeGreaterThan(0);
       expect(first.trades[0]).toMatchObject({
         symbol: BOUGHT,
-        buyAt: new Date(ist(DAY, '10:20').getTime() + 20_000).toISOString(),
+        buyAt: new Date(ist(DAY, '10:10').getTime() + 20_000).toISOString(),
       });
       expect(first.trades[0]?.exitReason).not.toBeNull();
       const calls = kite.getMinuteCandles.mock.calls.length;

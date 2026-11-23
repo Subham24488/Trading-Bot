@@ -96,7 +96,8 @@ export type StrategyParams = {
   entryMode: EntryMode;
   entryStartMinute: number;
   lastEntryMinute: number;
-  expiryDayLastEntryMinute: number;
+  /** On an expiry day, no new trade after this minute; null lets expiry days trade like others. */
+  expiryDayLastEntryMinute: number | null;
   /**
    * New trades use the nearest expiry at least this many trading days away: with 2, expiry day
    * and the trading day before it use the next contract.
@@ -112,6 +113,11 @@ export type StrategyParams = {
   maxOpposingVotes: number;
   /** Pullback entries: the vote score must lean the trade's way by at least this (−8 turns it off). */
   minAgreeingScore: number;
+  /**
+   * Pullback mode: the price must be back near value (`chart.maxValueGapAtr`) before a BUY. False
+   * buys in the 15-minute trend's direction wherever the price is.
+   */
+  requirePullback: boolean;
   rsiChaseLimit: number;
   maxVixRiseForCallsPct: number;
   newsLookbackMinutes: number;
@@ -123,8 +129,11 @@ export type StrategyParams = {
   minRewardToRisk: number;
   maxTradesPerDay: number;
   maxLosingTradesPerDay: number;
-  /** No new trades once today's closed trades are net above this (₹), so a green day stays green. */
-  dayProfitLockInr: number;
+  /**
+   * No new trades once today's closed trades are net above this (₹), so a green day stays green;
+   * null keeps trading however the day stands.
+   */
+  dayProfitLockInr: number | null;
   cooldownMinutes: number;
   /** Widest stop on the option price; the planned stop from the chart is never looser. */
   stopLossPct: number;
@@ -195,17 +204,23 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // Replays of 10-22, 11-11 and 11-13: vote-led entries won 38% at ₹10/₹10, pullbacks 60–80%.
   entryMode: 'pullback',
   entryStartMinute: 9 * 60 + 30,
-  lastEntryMinute: 14 * 60 + 30,
-  expiryDayLastEntryMinute: 13 * 60 + 30,
+  // 45-session backtest (2026-11-23): entries from 14:00 lost ₹2,934, so the 13:55 check is the
+  // last that may buy.
+  lastEntryMinute: 13 * 60 + 55,
+  // Off since 2026-11-23 (was 13:30): expiry days trade until the usual last entry time.
+  expiryDayLastEntryMinute: null,
   // 39-day backtest: skipping a contract's last two sessions made +₹1,480 on weekly prices.
   minTradingDaysToExpiry: 2,
-  // 39-day backtest: the filter added ₹4,167 on real prices and ₹3,563 on weekly prices.
-  trendAverageDays: 20,
+  // Off since 2026-11-23 (was 20): the 45-session backtest traded more without it.
+  trendAverageDays: 0,
   squareOffMinute: 15 * 60 + 15,
   minEntryScore: 4,
   maxOpposingVotes: 1,
   // 10-day replay: 6 of 8 entries with the votes against lost; 6 of 8 with them agreeing won.
   minAgreeingScore: 1,
+  // Off since 2026-11-23: with the pullback, 20-day average, expiry-day and day-lock checks off,
+  // the 45-session backtest made +₹30,890 on 152 trades against +₹22,794 on 37.
+  requirePullback: false,
   rsiChaseLimit: 75,
   maxVixRiseForCallsPct: 8,
   // 45-session backtest (2026-11-23): a 30-minute block made +₹1,117 more than 60 minutes.
@@ -214,9 +229,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // Three losing puts had 0.15–0.27% room to the put wall; no winner had less than 0.34%.
   minRewardToRisk: 2,
   maxTradesPerDay: 3,
-  maxLosingTradesPerDay: 2,
-  // With ₹10–15 targets, keep trading after a winner until the day is up this much.
-  dayProfitLockInr: 1_500,
+  // 45-session backtest (2026-11-23): trades after a day's third loss lost ₹2,461.
+  maxLosingTradesPerDay: 3,
+  // Off since 2026-11-23 (was ₹1,500).
+  dayProfitLockInr: null,
   cooldownMinutes: 30,
   // Stopped trades never showed a profit; the one deep dip that recovered bottomed at −16%.
   stopLossPct: 20,

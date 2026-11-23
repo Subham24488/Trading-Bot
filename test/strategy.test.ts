@@ -17,7 +17,7 @@ import {
   type OpenPosition,
 } from '../src/strategy/decisionEngine.js';
 import { completedBars, ema, rsi } from '../src/strategy/indicators.js';
-import { DEFAULT_STRATEGY } from '../src/strategy/params.js';
+import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js';
 import {
   describeBuy,
   describeExit,
@@ -46,6 +46,8 @@ import {
 /** Most suites check the earlier vote-led rules; the pullback suites use the defaults. */
 const params = MOMENTUM_RULES;
 const current = DEFAULT_STRATEGY;
+/** The defaults with the pullback rule turned back on (it is off since 2026-11-23). */
+const withPullback: StrategyParams = { ...current, requirePullback: true };
 const JARGON = /\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i;
 
 function chainRow(
@@ -302,12 +304,16 @@ describe('decideEntry', () => {
   it.each([
     ['outside the entry window', { now: ist('2026-10-21', '09:20') }, 'entry-window'],
     [
-      'late on an expiry day',
-      { now: ist('2026-10-21', '13:45'), expiry: true },
+      'late on an expiry day, with the expiry-day cutoff turned on',
+      {
+        now: ist('2026-10-21', '13:45'),
+        expiry: true,
+        rules: { expiryDayLastEntryMinute: 13 * 60 + 30 },
+      },
       'expiry-day-cutoff',
     ],
     ['after the daily trade limit', { day: { ...quietDay, trades: 3 } }, 'daily-trade-limit'],
-    ['after two losing trades', { day: { ...quietDay, losingTrades: 2 } }, 'daily-loss-limit'],
+    ['after three losing trades', { day: { ...quietDay, losingTrades: 3 } }, 'daily-loss-limit'],
     ['once the day is in profit', { day: { ...quietDay, netPnlInr: 450 } }, 'day-in-profit'],
     [
       'soon after an exit',
@@ -332,7 +338,7 @@ describe('decideEntry', () => {
         day: 'day' in scenario ? scenario.day : quietDay,
         vixPct: 0,
       },
-      params,
+      'rules' in scenario ? { ...params, ...scenario.rules } : params,
     );
     expect(decision.action).toBe('SKIP');
     expect(decision.action === 'SKIP' && decision.blockedBy).toContain(gate);
@@ -552,7 +558,7 @@ describe('chart gates', () => {
     );
     // Stop above the last two candles is ~64 points away; the put wall is 55 points down.
     expect(decision).toMatchObject({ action: 'SKIP', blockedBy: ['chasing', 'low-reward'] });
-    // The pullback rules skip it too: no clear 15-minute trend, and nothing came back to value.
+    // The pullback rules skip it too: there is no clear 15-minute trend.
     const pullback = decideEntry(
       {
         now: ist('2026-11-09', '10:45'),
@@ -562,7 +568,7 @@ describe('chart gates', () => {
       },
       current,
     );
-    expect(pullback.action === 'SKIP' && pullback.blockedBy).toContain('no-pullback');
+    expect(pullback.action === 'SKIP' && pullback.blockedBy).toContain('no-clear-trend');
   });
 
   it('does not buy the 2026-11-11 call three points under the hour’s high', () => {
@@ -624,7 +630,7 @@ describe('chart gates', () => {
       },
       current,
     );
-    expect(pullback.action === 'SKIP' && pullback.blockedBy).toContain('no-pullback');
+    expect(pullback.action === 'SKIP' && pullback.blockedBy).toContain('no-clear-trend');
   });
 });
 
@@ -673,7 +679,11 @@ describe('pullback entries (the defaults)', () => {
     breadth: 0,
     globalMood: 0,
   } as const;
-  const decide = (chart: ChartRead, votes: Partial<Record<SignalName, Vote>> = bearishVotes) =>
+  const decide = (
+    chart: ChartRead,
+    votes: Partial<Record<SignalName, Vote>> = bearishVotes,
+    rules: StrategyParams = current,
+  ) =>
     decideEntry(
       {
         now,
@@ -688,7 +698,7 @@ describe('pullback entries (the defaults)', () => {
         day: quietDay,
         vixPct: 0,
       },
-      current,
+      rules,
     );
 
   it('buys a put on a bounce to value in a 15-minute downtrend when the votes agree', () => {
@@ -774,29 +784,51 @@ describe('pullback entries (the defaults)', () => {
     expect(text).toContain('major market-moving news came out in the last 30 minutes');
   });
 
-  it('accepts a shallower pullback, up to 1 normal swing from value, when the votes agree strongly', () => {
-    // 2026-11-05: votes +5 to +7 all day, the price never back within 0.5 of value.
-    const strongVotes = { ...bearishVotes, openingRange: -1, volume: -1 } as const;
-    const shallow = bounceInDowntrend({ valueGapAtr: 0.8 });
-    expect(decide(shallow, strongVotes)).toMatchObject({ action: 'BUY', side: 'PE' });
-    expect(decide(shallow)).toMatchObject({ action: 'SKIP', blockedBy: ['no-pullback'] });
-    expect(decide(bounceInDowntrend({ valueGapAtr: 1.2 }), strongVotes)).toMatchObject({
-      action: 'SKIP',
-      blockedBy: ['no-pullback'],
+  it('buys in the 15-minute trend wherever the price is, without waiting for a pullback', () => {
+    // 2 normal swings from value: the pullback rule (off since 2026-11-23) would have skipped it.
+    expect(current.requirePullback).toBe(false);
+    expect(decide(bounceInDowntrend({ valueGapAtr: 2 }))).toMatchObject({
+      action: 'BUY',
+      side: 'PE',
     });
   });
 
+  it('with the pullback rule on, accepts a shallower pullback, up to 1 normal swing from value, when the votes agree strongly', () => {
+    // 2026-11-05: votes +5 to +7 all day, the price never back within 0.5 of value.
+    const strongVotes = { ...bearishVotes, openingRange: -1, volume: -1 } as const;
+    const shallow = bounceInDowntrend({ valueGapAtr: 0.8 });
+    expect(decide(shallow, strongVotes, withPullback)).toMatchObject({ action: 'BUY', side: 'PE' });
+    expect(decide(shallow, bearishVotes, withPullback)).toMatchObject({
+      action: 'SKIP',
+      blockedBy: ['no-pullback'],
+    });
+    expect(
+      decide(bounceInDowntrend({ valueGapAtr: 1.2 }), strongVotes, withPullback),
+    ).toMatchObject({ action: 'SKIP', blockedBy: ['no-pullback'] });
+  });
+
   it.each([
-    ['without a clear 15-minute trend', bounceInDowntrend({ higherTrend: 'flat' }), 'no-pullback'],
-    ['before the price is back near value', bounceInDowntrend({ valueGapAtr: 0.8 }), 'no-pullback'],
+    [
+      'without a clear 15-minute trend',
+      bounceInDowntrend({ higherTrend: 'flat' }),
+      'no-clear-trend',
+      current,
+    ],
+    [
+      'before the price is back near value, with the pullback rule on',
+      bounceInDowntrend({ valueGapAtr: 0.8 }),
+      'no-pullback',
+      withPullback,
+    ],
     [
       'without a candle turning back down',
       bounceInDowntrend({ candle: { shapeConfirms: null } }),
       'no-candle-confirmation',
+      current,
     ],
-    ['on a climax run down', bounceInDowntrend({ burstAtr: -3 }), 'chasing'],
-  ] as const)('skips %s', (_label, chart, gate) => {
-    const decision = decide(chart);
+    ['on a climax run down', bounceInDowntrend({ burstAtr: -3 }), 'chasing', current],
+  ] as const)('skips %s', (_label, chart, gate, rules) => {
+    const decision = decide(chart, bearishVotes, rules);
     expect(decision.action === 'SKIP' && decision.blockedBy).toContain(gate);
   });
 
@@ -823,12 +855,18 @@ describe('pullback entries (the defaults)', () => {
   });
 
   it('records the trend side as the leaning and says so in plain words', () => {
-    const decision = decide(bounceInDowntrend({ valueGapAtr: 0.8 }));
+    const decision = decide(bounceInDowntrend({ valueGapAtr: 0.8 }), bearishVotes, withPullback);
     expect(decision).toMatchObject({ action: 'SKIP', leaning: { side: 'PE' } });
     if (decision.action === 'SKIP') {
-      const text = describeSkip({ now, ...decision, params: current });
+      const text = describeSkip({ now, ...decision, params: withPullback });
       expect(text).toContain('The 15-minute trend for NIFTY points down');
       expect(text).toContain('come back to its average');
+      expect(text).not.toMatch(JARGON);
+    }
+    const flat = decide(bounceInDowntrend({ higherTrend: 'flat' }));
+    if (flat.action === 'SKIP') {
+      const text = describeSkip({ now, ...flat, params: current });
+      expect(text).toContain('the 15-minute trend is flat, neither rising nor falling');
       expect(text).not.toMatch(JARGON);
     }
   });
@@ -1132,6 +1170,46 @@ describe('checkPositionExit with the ₹10-step profit ratchet and pullback rule
   });
 });
 
+describe('entry limits with the defaults (2026-11-23)', () => {
+  const buyAt = (hhmm: string, day: DayStats = quietDay, expiryToday = false) =>
+    decideEntry(
+      {
+        now: ist('2026-10-21', hhmm),
+        readings: [reading({ expiryToday })],
+        day,
+        vixPct: 0,
+      },
+      current,
+    ).action;
+
+  it('takes the last new trade at the 13:55 check, none from 14:00', () => {
+    expect(buyAt('13:55')).toBe('BUY');
+    expect(buyAt('14:00')).toBe('SKIP');
+    expect(
+      describeSkip({
+        now: ist('2026-10-21', '14:00'),
+        blockedBy: ['entry-window'],
+        leaning: null,
+        reading: null,
+        params: current,
+      }),
+    ).toContain('new trades are only opened between 9:30 AM and 1:55 PM');
+  });
+
+  it('trades an expiry day like any other day', () => {
+    expect(buyAt('13:45', quietDay, true)).toBe('BUY');
+  });
+
+  it('stops for the day after the third losing trade, not the second', () => {
+    expect(buyAt('11:00', { ...quietDay, trades: 2, losingTrades: 2 })).toBe('BUY');
+    expect(buyAt('11:00', { ...quietDay, trades: 3, losingTrades: 3 })).toBe('SKIP');
+  });
+
+  it('keeps trading however much the day is up', () => {
+    expect(buyAt('11:00', { ...quietDay, trades: 1, netPnlInr: 5_000 })).toBe('BUY');
+  });
+});
+
 describe('20-day average', () => {
   it('is the average close of the last 20 days, and unknown with fewer', () => {
     const { data, backdrop } = bullishMarket();
@@ -1141,10 +1219,14 @@ describe('20-day average', () => {
       const close = 24_000 + day * 10;
       return { d: `2026-09-${String(day + 1).padStart(2, '0')}`, o: close, h: close, l: close, c: close, v: 0 };
     });
-    expect(readIndex({ ...data, dailyBars }, backdrop, current, now).dayAverage).toBeCloseTo(24_145);
+    const on = { ...current, trendAverageDays: 20 };
+    expect(readIndex({ ...data, dailyBars }, backdrop, on, now).dayAverage).toBeCloseTo(24_145);
     expect(
-      readIndex({ ...data, dailyBars: dailyBars.slice(0, 19) }, backdrop, current, now).dayAverage,
+      readIndex({ ...data, dailyBars: dailyBars.slice(0, 19) }, backdrop, on, now).dayAverage,
     ).toBeNull();
+    // Off by default since 2026-11-23: no average, so the filter never blocks.
+    expect(current.trendAverageDays).toBe(0);
+    expect(readIndex({ ...data, dailyBars }, backdrop, current, now).dayAverage).toBeNull();
   });
 });
 
@@ -1510,7 +1592,7 @@ describe('plain-English rationale', () => {
       fillPrice: 120.2,
       reading: dip,
       candidateCount: 3,
-      params: current,
+      params: withPullback,
     });
     expect(buy).toContain(
       'Chart: today is a trend day upward, and NIFTY dipped to its 9-candle average instead of coming all the way back to its average price',
@@ -1609,7 +1691,7 @@ describe('plain-English rationale', () => {
     }
   });
 
-  it('states the ₹10 stop, the stop moving to the buy price at +₹10 and the pullback on a BUY with the defaults', () => {
+  it('states the ₹10 stop, the stop moving to the buy price at +₹10 and the 15-minute trend on a BUY with the defaults', () => {
     const plan = {
       stopSpot: 24_983.4,
       targetSpot: 25_060,
@@ -1642,6 +1724,17 @@ describe('plain-English rationale', () => {
       'Once it reaches ₹130.20 (₹10 above the buy price), the stop-loss order moves up to the buy price, ₹120.20 (about −₹53.80 after charges), then ₹5 higher for every further ₹5 gain; it is never sold at a target.',
     );
     expect(buy).toContain(
+      'Chart: the 15-minute trend is up; the last 5-minute candles show a strong up candle with almost no pullback, moving up with it.',
+    );
+    const pullbackBuy = describeBuy({
+      now,
+      candidate: { ...candidate, plan },
+      fillPrice: 120.2,
+      reading: reading({ chart: chartRead() }),
+      candidateCount: 3,
+      params: withPullback,
+    });
+    expect(pullbackBuy).toContain(
       'Chart: the 15-minute trend is up and NIFTY came back to its average price; the last 5-minute candles show a strong up candle',
     );
     const hold = describeHold({
@@ -1723,8 +1816,8 @@ describe('trend days', () => {
     flaggedAtMinute: 10 * 60,
     reasons: ['one', 'two', 'three'],
   };
-  const decideAt = (hhmm: string, read: IndexReading) =>
-    decideEntry({ now: at(hhmm), readings: [read], day: quietDay, vixPct: 0 }, current);
+  const decideAt = (hhmm: string, read: IndexReading, rules: StrategyParams = current) =>
+    decideEntry({ now: at(hhmm), readings: [read], day: quietDay, vixPct: 0 }, rules);
 
   it('flags a trend day when three of the five checks agree between 09:45 and 10:30', () => {
     const flagged = check('10:00', 9, 75);
@@ -1760,25 +1853,25 @@ describe('trend days', () => {
     expect(decideAt('10:30', read)).toMatchObject({ action: 'BUY', side: 'CE' });
   });
 
-  it('does not buy the same breakout on a day that is not a trend day', () => {
+  it('with the pullback rule on, does not buy the same breakout on a day that is not a trend day', () => {
     // 10:35: after the trend-day check, and no earlier reading flagged the day.
     const { data, backdrop } = bullishMarket();
     const read = readIndex(data, backdrop, current, at('10:35'));
     expect(read.trendDay).toBeNull();
     expect(read.trendDayEntry).toBeNull();
-    expect(decideAt('10:35', read)).toMatchObject({
+    expect(decideAt('10:35', read, withPullback)).toMatchObject({
       action: 'SKIP',
       blockedBy: expect.arrayContaining(['no-pullback']),
     });
   });
 
-  it('does not buy a breakout on thin volume', () => {
+  it('with the pullback rule on, does not buy a breakout on thin volume', () => {
     const { data, backdrop } = bullishMarket();
     const thin = { ...data, futuresBars: data.futuresBars.map((bar) => ({ ...bar, v: 1_000 })) };
     const read = readIndex(thin, backdrop, current, at('10:30'), flaggedUp);
     expect(read.trendDay?.side).toBe('CE');
     expect(read.trendDayEntry?.trigger).toBeNull();
-    expect(decideAt('10:30', read)).toMatchObject({
+    expect(decideAt('10:30', read, withPullback)).toMatchObject({
       action: 'SKIP',
       blockedBy: expect.arrayContaining(['no-pullback']),
     });
@@ -1807,11 +1900,14 @@ describe('trend days', () => {
     expect(decideAt('10:30', read)).toMatchObject({ action: 'BUY', side: 'CE' });
   });
 
-  it('on other days the same dip still waits for the average price or the 21-candle average', () => {
+  it('with the pullback rule on, on other days the same dip still waits for the average price or the 21-candle average', () => {
     const { data, backdrop } = dipToShortAverage();
     const read = readIndex(data, backdrop, current, at('10:35'));
     expect(read.trendDayEntry).toBeNull();
-    expect(decideAt('10:35', read)).toMatchObject({ action: 'SKIP', blockedBy: ['no-pullback'] });
+    expect(decideAt('10:35', read, withPullback)).toMatchObject({
+      action: 'SKIP',
+      blockedBy: ['no-pullback'],
+    });
   });
 
   it('puts the index stop just under the level the breakout cleared', () => {

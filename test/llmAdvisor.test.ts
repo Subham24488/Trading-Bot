@@ -1140,7 +1140,7 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
     }
   });
 
-  it('stops buying for the day once a closed trade leaves the day in profit', async () => {
+  it('keeps buying after a big win: there is no day-profit lock', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
@@ -1162,17 +1162,12 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       expect(exit?.marketSnapshot.exit?.reason).toBe('profit-lock');
       expect(Number(exit?.sellPrice) - Number(exit?.buyPrice)).toBeGreaterThan(25);
 
-      // Past the cool-down, the same market would buy again; the day is up over ₹1,500.
+      // Past the cool-down the same market buys again, though the day is up over ₹1,500 (the
+      // day-profit lock is off since 2026-11-23).
       setOptionPriceFactor(1);
       vi.setSystemTime(ist('2026-10-21', '11:15'));
       await advisor.runDecisionCycle();
-      expect(storedRows().at(-1)).toMatchObject({
-        action: 'SKIP',
-        marketSnapshot: { blockedBy: ['day-in-profit'] },
-      });
-      expect(storedRows().at(-1)?.rationale).toContain(
-        "today's closed trades are already up more than ₹1,500.00",
-      );
+      expect(storedRows().at(-1)).toMatchObject({ action: 'BUY' });
     } finally {
       vi.useRealTimers();
     }
