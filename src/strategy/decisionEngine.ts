@@ -276,7 +276,7 @@ function readingGates(
   // A climax: the last few candles already moved several normal swings in the trade's direction.
   const burstAtr = chart?.burstAtr ?? null;
   const burst = burstAtr !== null && burstAtr * direction >= params.chart.maxBurstAtr;
-  if (stretched || burst) {
+  if (params.blockChasing && (stretched || burst)) {
     gates.push('chasing');
   }
   // Pullback entries check the candle's shape only: volume against earlier days' same slot

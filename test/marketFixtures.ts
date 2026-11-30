@@ -14,6 +14,7 @@ export const MOMENTUM_RULES: StrategyParams = {
   profitStepInr: 0,
   targetDelta: 0.5,
   dayProfitLockInr: 0,
+  blockChasing: true,
 };
 
 export function ist(ymd: string, hhmm: string): Date {
