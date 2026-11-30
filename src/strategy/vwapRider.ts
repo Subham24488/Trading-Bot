@@ -1,0 +1,151 @@
+import type { IndexOptionName } from '../instruments/kiteIndexUnderlyings.js';
+import { istClock } from './clock.js';
+import { TICK } from './contracts.js';
+import type { OptionSide } from './indicators.js';
+import type { StrategyParams } from './params.js';
+import type { IndexReading } from './signals.js';
+
+/**
+ * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
+ * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
+ * strike nearest `rider.targetPremium`. It is sold at the first of: the option `stopLossPct`
+ * under its buy price (a fixed stop, no ₹ profit lock), the future closing on the wrong side of
+ * VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot
+ * held a trade in 41 of 82 rallies and kept 15% of their points; with the rider, 50 and 29%.
+ */
+
+/** What the rider reads from an index: its futures price against today's futures VWAP. */
+export type RiderReading = Pick<IndexReading, 'index' | 'futuresPrice' | 'vwap' | 'coreDataOk'>;
+
+export type RiderSkipReason =
+  | 'rider-off'
+  | 'not-check-time'
+  | 'position-open'
+  | 'rider-trade-done'
+  | 'data-missing'
+  | 'at-vwap';
+
+export type RiderEntryDecision =
+  | { action: 'BUY'; index: IndexOptionName; side: OptionSide; reading: RiderReading }
+  | { action: 'SKIP'; reason: RiderSkipReason };
+
+export type RiderExitReason = 'square-off' | 'stale-position' | 'vwap-cross';
+
+export type RiderExitCheck = { action: 'EXIT'; reason: RiderExitReason } | { action: 'HOLD' };
+
+/**
+ * The check runs on the cycle at `checkMinute`; a cycle that starts a few minutes late (the
+ * 5-minute slot) still counts, so a delayed start does not skip the day.
+ */
+const CHECK_WINDOW_MINUTES = 5;
+
+/** The side of VWAP the future is on; null when either is unknown or they are equal. */
+export function vwapSide(reading: RiderReading): OptionSide | null {
+  const { futuresPrice, vwap } = reading;
+  if (futuresPrice === null || vwap === null) {
+    return null;
+  }
+  return futuresPrice > vwap ? 'CE' : futuresPrice < vwap ? 'PE' : null;
+}
+
+/**
+ * Flat book at the rider's check time: BUY the first index (in the order given) whose future is
+ * clearly on one side of VWAP; otherwise SKIP with the reason.
+ */
+export function decideRiderEntry(
+  input: {
+    now: Date;
+    readings: readonly RiderReading[];
+    /** True when no trade, the bot's or the rider's, is open. */
+    flat: boolean;
+    riderTradesToday: number;
+  },
+  params: StrategyParams,
+): RiderEntryDecision {
+  const { rider } = params;
+  if (!rider.enabled) {
+    return { action: 'SKIP', reason: 'rider-off' };
+  }
+  const minute = istClock(input.now).minute;
+  if (minute < rider.checkMinute || minute >= rider.checkMinute + CHECK_WINDOW_MINUTES) {
+    return { action: 'SKIP', reason: 'not-check-time' };
+  }
+  if (!input.flat) {
+    return { action: 'SKIP', reason: 'position-open' };
+  }
+  if (input.riderTradesToday >= rider.maxTradesPerDay) {
+    return { action: 'SKIP', reason: 'rider-trade-done' };
+  }
+  const usable = input.readings.filter(
+    (reading) => reading.coreDataOk && reading.futuresPrice !== null && reading.vwap !== null,
+  );
+  if (usable.length === 0) {
+    return { action: 'SKIP', reason: 'data-missing' };
+  }
+  for (const reading of usable) {
+    const side = vwapSide(reading);
+    if (side) {
+      return { action: 'BUY', index: reading.index, side, reading };
+    }
+  }
+  return { action: 'SKIP', reason: 'at-vwap' };
+}
+
+/** The rider's stop on the option price, a tick-rounded `stopLossPct` under the buy price. */
+export function riderPremiumStop(entryPrice: number, params: StrategyParams): number {
+  const raw = entryPrice * (1 - params.rider.stopLossPct / 100);
+  return Number((Math.floor(raw / TICK + 1e-9) * TICK).toFixed(2));
+}
+
+/** The contract whose ask is nearest `targetPremium`; ties go to the cheaper one. */
+export function nearestToTargetPremium<T extends { ask: number | null }>(
+  contracts: readonly T[],
+  params: StrategyParams,
+): T | null {
+  let best: T | null = null;
+  let bestGap = Number.POSITIVE_INFINITY;
+  for (const contract of contracts) {
+    if (contract.ask === null || !(contract.ask > 0)) {
+      continue;
+    }
+    const gap = Math.abs(contract.ask - params.rider.targetPremium);
+    if (gap < bestGap || (gap === bestGap && best !== null && contract.ask < best.ask!)) {
+      best = contract;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+/**
+ * Open rider trade, checked in order: stale position, square-off, then (at a half-hour mark
+ * after the buy) the future closing on the wrong side of VWAP. The stop on the option price is
+ * the stop-loss order (`riderPremiumStop`), not here.
+ */
+export function checkRiderExit(
+  input: {
+    now: Date;
+    position: { side: OptionSide; enteredAt: Date };
+    reading: RiderReading | null;
+  },
+  params: StrategyParams,
+): RiderExitCheck {
+  const { rider } = params;
+  const clock = istClock(input.now);
+  const entered = istClock(input.position.enteredAt);
+  if (entered.ymd < clock.ymd) {
+    return { action: 'EXIT', reason: 'stale-position' };
+  }
+  if (clock.minute >= rider.squareOffMinute) {
+    return { action: 'EXIT', reason: 'square-off' };
+  }
+  const atMark =
+    rider.exitCheckMinutes.includes(clock.minute % 60) && clock.minute > entered.minute;
+  if (atMark && input.reading) {
+    const side = vwapSide(input.reading);
+    if (side !== null && side !== input.position.side) {
+      return { action: 'EXIT', reason: 'vwap-cross' };
+    }
+  }
+  return { action: 'HOLD' };
+}
