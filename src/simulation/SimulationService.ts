@@ -11,6 +11,8 @@ import type { LlmChatClient } from '../llm/llmChatClient.js';
 import { LlmTradeAdvisorService, storedNetPnlInr } from '../llm/LlmTradeAdvisorService.js';
 import type { NewsService } from '../news/NewsService.js';
 import { istClock, istDayStart, istTimeOnDay } from '../strategy/clock.js';
+import type { TradeSetup } from '../strategy/decisionEngine.js';
+import type { StrategyParams } from '../strategy/params.js';
 import { parseDecisionSnapshot } from '../strategy/snapshot.js';
 import {
   RECORDING_VERSION,
@@ -34,6 +36,8 @@ export type SimulatedTrade = {
   sellPrice: number | null;
   exitReason: string | null;
   netPnlInr: number | null;
+  /** The rules that bought it: the bot's own or the VWAP rider. */
+  setup: TradeSetup;
 };
 
 export type SimulationResult = {
@@ -83,6 +87,7 @@ function summarize(
         (row) => row.action === 'EXIT' && row.tuuid !== null && row.tuuid === buy.tuuid,
       );
       const snapshot = exit ? parseDecisionSnapshot(exit.marketSnapshot) : null;
+      const bought = parseDecisionSnapshot(buy.marketSnapshot);
       return {
         tuuid: buy.tuuid,
         symbol: buy.symbol,
@@ -92,6 +97,7 @@ function summarize(
         sellPrice: exit?.sellPrice ?? null,
         exitReason: snapshot?.exit?.reason ?? null,
         netPnlInr: exit ? storedNetPnlInr(exit, snapshot) : null,
+        setup: bought?.entry?.setup ?? 'bot',
       };
     });
   const netPnlInr = trades.reduce((sum, trade) => sum + (trade.netPnlInr ?? 0), 0);
@@ -109,6 +115,7 @@ export class SimulationService {
   private readonly news: Pick<NewsService, 'fetchIndexNewsOn'>;
   private readonly logger: SessionLogger;
   private readonly runLock: DecisionRunLock;
+  private readonly params: StrategyParams | undefined;
 
   public constructor(options: {
     llm: LlmChatClient;
@@ -116,12 +123,15 @@ export class SimulationService {
     news: Pick<NewsService, 'fetchIndexNewsOn'>;
     logger: SessionLogger;
     runLock: DecisionRunLock;
+    /** Strategy settings for the replayed day; the live defaults when omitted. */
+    params?: StrategyParams;
   }) {
     this.llm = options.llm;
     this.kite = options.kite;
     this.news = options.news;
     this.logger = options.logger;
     this.runLock = options.runLock;
+    this.params = options.params;
   }
 
   public async run(input: {
@@ -144,6 +154,7 @@ export class SimulationService {
         logger: this.logger,
         now: clock.now,
         simulationId,
+        ...(this.params ? { params: this.params } : {}),
       });
       this.logger.info(
         { simulationId, date: input.date, indexes, dataFile },
