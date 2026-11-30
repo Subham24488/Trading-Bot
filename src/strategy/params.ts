@@ -250,10 +250,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // Off since 2026-11-23: with the pullback, 20-day average, expiry-day and day-lock checks off,
   // the 45-session backtest made +₹30,890 on 152 trades against +₹22,794 on 37.
   requirePullback: false,
-  // Off since 2026-11-30 (user decision): a stretched run-up no longer blocks a BUY. 49-session
-  // replay (real prices, after charges): +₹37,672 off against +₹46,680 on, drawdown −₹4,476
-  // against −₹2,396; set true to restore it.
-  blockChasing: false,
+  // Back on since 2026-11-30: a 49-session replay (real prices, after charges) made +₹46,680 with
+  // it against +₹37,672 without, drawdown −₹2,396 against −₹4,476.
+  blockChasing: true,
   rsiChaseLimit: 75,
   maxVixRiseForCallsPct: 8,
   // 45-session backtest (2026-11-23): a 30-minute block made +₹1,117 more than 60 minutes.

@@ -48,8 +48,8 @@ const params = MOMENTUM_RULES;
 const current = DEFAULT_STRATEGY;
 /** The defaults with the pullback rule turned back on (it is off since 2026-11-23). */
 const withPullback: StrategyParams = { ...current, requirePullback: true };
-/** The defaults with the chasing check turned back on (it is off since 2026-11-30). */
-const withChasing: StrategyParams = { ...current, blockChasing: true };
+/** The defaults with the chasing check turned off. */
+const withoutChasing: StrategyParams = { ...current, blockChasing: false };
 const JARGON = /\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i;
 
 function chainRow(
@@ -786,9 +786,10 @@ describe('pullback entries (the defaults)', () => {
     expect(text).toContain('major market-moving news came out in the last 30 minutes');
   });
 
-  it('buys after a climax run now that the chasing check is off', () => {
-    expect(current.blockChasing).toBe(false);
-    expect(decide(bounceInDowntrend({ burstAtr: -3 }))).toMatchObject({
+  it('buys after a climax run when the chasing check is turned off', () => {
+    expect(current.blockChasing).toBe(true);
+    const climax = bounceInDowntrend({ burstAtr: -3 });
+    expect(decide(climax, bearishVotes, withoutChasing)).toMatchObject({
       action: 'BUY',
       side: 'PE',
     });
@@ -836,7 +837,7 @@ describe('pullback entries (the defaults)', () => {
       'no-candle-confirmation',
       current,
     ],
-    ['on a climax run down', bounceInDowntrend({ burstAtr: -3 }), 'chasing', withChasing],
+    ['on a climax run down', bounceInDowntrend({ burstAtr: -3 }), 'chasing', current],
   ] as const)('skips %s', (_label, chart, gate, rules) => {
     const decision = decide(chart, bearishVotes, rules);
     expect(decision.action === 'SKIP' && decision.blockedBy).toContain(gate);
