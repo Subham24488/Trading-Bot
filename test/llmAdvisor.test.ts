@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { StrategyParams } from '../src/strategy/params.js';
+
 vi.mock('../src/config.js', () => ({
   config: {
     huggingface: {
@@ -62,6 +64,7 @@ const { compactNewsForPrompt, buildUniverseMessages, buildDecisionMessages } =
 const { parseRssItems } = await import('../src/news/NewsService.js');
 const { blackScholesPrice } = await import('../src/options/greeksIv.js');
 const { fiveMinuteBars, ist, uptrendFuturesBars } = await import('./marketFixtures.js');
+const { DEFAULT_STRATEGY } = await import('../src/strategy/params.js');
 
 describe('parseRssItems', () => {
   it('reads Google-style RSS items', () => {
@@ -424,7 +427,7 @@ const BOUGHT = 'NIFTY26OCT25100CE';
  * `setOptionPriceFactor` scales every option quote; `setBoughtPrice` scales them so the bought
  * call last traded at that price. The AI model (`completeJson`) must never be asked.
  */
-async function optionsAdvisorScenario() {
+async function optionsAdvisorScenario(options: { params?: StrategyParams } = {}) {
   const { LlmTradeAdvisorService } = await import('../src/llm/LlmTradeAdvisorService.js');
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const futuresBars = uptrendFuturesBars({
@@ -465,6 +468,8 @@ async function optionsAdvisorScenario() {
   };
   let optionPriceFactor = 1;
   let niftySpot = 25_000;
+  // Futures minus today's average price: positive is above VWAP.
+  let futuresOverVwap = 5;
   const getQuotes = vi.fn(async (keys: string[]) => {
     const quotes: Record<string, object> = {};
     for (const key of keys) {
@@ -484,7 +489,7 @@ async function optionsAdvisorScenario() {
           ...base,
           lastPrice: futuresPrice,
           // Just above today's average price: the trend has come back to value (a pullback).
-          vwap: futuresPrice - 5,
+          vwap: futuresPrice - futuresOverVwap,
           oi: 10_000_000,
         };
       } else if (key.startsWith('NFO:NIFTY26OCT')) {
@@ -524,6 +529,7 @@ async function optionsAdvisorScenario() {
       getDailyCandles: vi.fn().mockResolvedValue([]),
     } as never,
     logger,
+    ...(options.params ? { params: options.params } : {}),
   });
   return {
     advisor,
@@ -541,6 +547,9 @@ async function optionsAdvisorScenario() {
     },
     setNiftySpot: (spot: number) => {
       niftySpot = spot;
+    },
+    setFuturesOverVwap: (points: number) => {
+      futuresOverVwap = points;
     },
   };
 }
@@ -1377,6 +1386,201 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       expect(buy).toMatchObject({ action: 'BUY', symbol: BOUGHT });
       expect(buy?.tuuid).toMatch(UUID);
       expect(buy?.tuuid).not.toBe(tuuid);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('LlmTradeAdvisorService VWAP rider', () => {
+  const riderOn: StrategyParams = {
+    ...DEFAULT_STRATEGY,
+    rider: { ...DEFAULT_STRATEGY.rider, enabled: true },
+  };
+  type RiderRow = StoredRow & {
+    marketSnapshot: StoredRow['marketSnapshot'] & {
+      entry?: {
+        setup?: string;
+        chosen: string;
+        candidates: Array<{ symbol: string; ask: number }>;
+      };
+      position?: { setup?: string; premiumStop?: number | null; profitLockPrice?: number | null };
+    };
+  };
+  const rows = () => storedRows() as RiderRow[];
+
+  beforeEach(() => {
+    createMany.mockClear();
+    findFirst.mockReset().mockResolvedValue(null);
+    findMany.mockReset().mockResolvedValue([]);
+  });
+
+  /** Starts the loop at 10:00 with the rider on; its first row is the rider's BUY. */
+  async function riderBuy() {
+    vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
+    const scenario = await optionsAdvisorScenario({ params: riderOn });
+    await scenario.advisor.startDecisionLoop(['NIFTY']);
+    scenario.advisor.stop();
+    const buy = rows()[0];
+    const entry = Number(buy?.buyPrice);
+    // The option's own price at the buy, so `setBoughtPrice` moves the rider's contract.
+    const at = (price: number) =>
+      scenario.setOptionPriceFactor((price - 0.1) / scenario.optionPrice(buy?.symbol as string));
+    return { ...scenario, buy, entry, at };
+  }
+
+  it('is off by default: the 10:00 cycle does not buy as the rider', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
+      const { advisor } = await optionsAdvisorScenario();
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      expect(rows()[0]?.marketSnapshot.entry?.setup).not.toBe('vwap-rider');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('buys a call at 10:00 with the future above VWAP: the ask nearest ₹200, a fixed 20% stop', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { buy, entry, completeJson } = await riderBuy();
+      expect(buy).toMatchObject({ action: 'BUY' });
+      expect(buy?.symbol).toMatch(/CE$/);
+      expect(buy?.tuuid).toMatch(UUID);
+      const snapshot = buy!.marketSnapshot;
+      expect(snapshot.entry).toMatchObject({ setup: 'vwap-rider', chosen: buy?.symbol });
+      const gaps = snapshot.entry!.candidates.map((item) => Math.abs(item.ask - 200));
+      expect(Math.abs(entry - 200)).toBe(Math.min(...gaps));
+      // No chart plan or ₹ profit lock: a fixed stop 20% under the buy, on the tick.
+      expect(snapshot.entry?.plan).toBeUndefined();
+      expect(snapshot.position).toMatchObject({
+        setup: 'vwap-rider',
+        stopSpot: null,
+        profitLockPrice: null,
+      });
+      expect(snapshot.position?.premiumStop).toBeCloseTo(
+        Math.floor((entry * 0.8) / 0.05 + 1e-9) * 0.05,
+        2,
+      );
+      expect(buy?.rationale).toContain("to ride the day's move");
+      expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
+      expect(completeJson).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rides through dips the profit lock would sell, then sells at a half-hour mark under VWAP', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, entry, at, setFuturesOverVwap } = await riderBuy();
+      // +30%, then back to −10%: the bot's ratchet would have sold near its buy price.
+      at(entry * 1.3);
+      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      await advisor.runDecisionCycle();
+      at(entry * 0.9);
+      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      await advisor.runDecisionCycle();
+      // Under VWAP between marks: still held.
+      setFuturesOverVwap(-5);
+      vi.setSystemTime(ist('2026-10-21', '10:15'));
+      await advisor.runDecisionCycle();
+      // The 10:30 mark under VWAP: sold, same tuuid.
+      vi.setSystemTime(ist('2026-10-21', '10:30'));
+      await advisor.runDecisionCycle();
+
+      const after = rows().slice(1);
+      expect(after.map((row) => row.action)).toEqual(['HOLD', 'HOLD', 'HOLD', 'EXIT']);
+      for (const row of after) {
+        expect(row).toMatchObject({ symbol: buy?.symbol, tuuid: buy?.tuuid });
+        expect(row.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
+      }
+      expect(after[1]?.marketSnapshot.position).toMatchObject({
+        setup: 'vwap-rider',
+        profitLockPrice: null,
+        premiumStop: buy?.marketSnapshot.position?.premiumStop,
+      });
+      expect(after[3]?.marketSnapshot.exit?.reason).toBe('vwap-cross');
+      expect(after[3]?.rationale).toContain("the day's average traded price");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sells on its 20% stop as a stop-loss, not a profit lock, after a big gain', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at } = await riderBuy();
+      at(entry * 1.3);
+      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      await advisor.runDecisionCycle();
+      // Just under the stop, within the stop-loss order's ₹5 limit (a gap further down would wait
+      // unfilled to be re-priced, as for the bot's own trades).
+      at(entry * 0.79);
+      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'stop-loss' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sells a rider trade by 15:10, before the bot’s 15:15 square-off', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor } = await riderBuy();
+      vi.setSystemTime(ist('2026-10-21', '15:10'));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'square-off' } },
+      });
+      expect(rows().at(-1)?.rationale).toContain('3:10 PM');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the rider rules for a trade restored after a restart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { buy, entry } = await riderBuy();
+      findFirst
+        .mockResolvedValueOnce({
+          symbol: buy?.symbol,
+          action: 'BUY',
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          decidedAt: ist('2026-10-21', '10:00'),
+          currentPrice: entry,
+          tuuid: buy?.tuuid,
+        })
+        .mockResolvedValueOnce({
+          asOf: ist('2026-10-21', '10:00'),
+          decidedAt: ist('2026-10-21', '10:00'),
+          buyPrice: entry,
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          tuuid: buy?.tuuid,
+        });
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:05').getTime() + 20_000));
+      const second = await optionsAdvisorScenario({ params: riderOn });
+      // −12%: past the bot's ₹10 stop, inside the rider's 20%.
+      second.setOptionPriceFactor((entry * 0.88 - 0.1) / second.optionPrice(buy?.symbol as string));
+      await second.advisor.startDecisionLoop(['NIFTY']);
+      second.advisor.stop();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'HOLD',
+        tuuid: buy?.tuuid,
+        marketSnapshot: {
+          position: { setup: 'vwap-rider', premiumStop: buy?.marketSnapshot.position?.premiumStop },
+        },
+      });
     } finally {
       vi.useRealTimers();
     }

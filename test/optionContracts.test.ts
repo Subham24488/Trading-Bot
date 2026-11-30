@@ -317,3 +317,51 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
     });
   });
 });
+
+describe('VWAP rider contracts (rankBy premium)', () => {
+  const byPremium = (chain: ChainQuote[], plan?: TradePlanInput) =>
+    buildCandidates(
+      {
+        chain,
+        index: 'NIFTY',
+        side: 'CE',
+        spot: 25_000,
+        step: 50,
+        todayYmd: '2026-10-21',
+        indexDaily: [],
+        rankBy: 'premium',
+        ...(plan ? { plan } : {}),
+      },
+      DEFAULT_STRATEGY,
+    );
+  const wide = () =>
+    [24_700, 24_800, 24_850, 24_900, 25_000, 25_100, 25_300].map((strike) => callQuote(strike));
+
+  it('ranks by the ask nearest ₹200, beyond the bot’s strike band and delta range', () => {
+    const { candidates } = byPremium(wide());
+    const asks = candidates.map((item) => item.ask);
+    const gaps = asks.map((ask) => Math.abs(ask - 200));
+    expect(gaps).toEqual([...gaps].sort((left, right) => left - right));
+    // 24,700 is 6 strikes in the money, outside the bot's ±2 band, and still a candidate.
+    expect(candidates.map((item) => item.strike)).toContain(24_700);
+    expect(candidatesFor(wide()).candidates.map((item) => item.strike)).not.toContain(24_700);
+  });
+
+  it('still rejects a wide spread or thin trading, and makes no chart plan', () => {
+    const chain = [
+      callQuote(24_850, { bid: 180, ask: 200 }),
+      callQuote(24_900, { oi: 100 }),
+      callQuote(24_950),
+    ];
+    const plan: TradePlanInput = {
+      stopSpot: 24_950,
+      targetSpot: 25_100,
+      riskPoints: 50,
+      rewardPoints: 100,
+      atr: 20,
+    };
+    const { candidates } = byPremium(chain, plan);
+    expect(candidates.map((item) => item.strike)).toEqual([24_950]);
+    expect(candidates[0]?.plan).toBeNull();
+  });
+});

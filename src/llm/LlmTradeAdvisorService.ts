@@ -102,14 +102,18 @@ import {
 import {
   checkPositionExit,
   checkStopOrder,
+  isRiderTrade,
   profitLockLevelInr,
   decideEntry,
+  riderTradesToday,
   summarizeDay,
   type DayRow,
+  type ExitCheck,
   type ExitReason,
   type GateId,
   type Leaning,
   type OpenPosition,
+  type TradeSetup,
 } from '../strategy/decisionEngine.js';
 import { pctChange } from '../strategy/indicators.js';
 import {
@@ -123,9 +127,12 @@ import {
   describeContract,
   describeExit,
   describeHold,
+  describeRiderBuy,
+  describeRiderHold,
   describeSkip,
   describeUnrestorableExit,
 } from '../strategy/rationale.js';
+import { checkRiderExit, decideRiderEntry, riderPremiumStop } from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
 import type { TrendDay } from '../strategy/trendDay.js';
 import {
@@ -157,6 +164,8 @@ export type LlmTradeAdvisorOptions = {
   simulationId?: string;
   /** Shared with the simulator so only one decision run is active at a time. */
   runLock?: DecisionRunLock;
+  /** Strategy settings; defaults to `strategyParams` from the environment. */
+  params?: StrategyParams;
 };
 
 /** The stop-loss order is checked this often between cycles. */
@@ -298,10 +307,12 @@ export class LlmTradeAdvisorService {
       news: options.news,
       logger: options.logger,
     });
-    this.params = strategyParams({
-      minHoldMinutes: config.llm.minHoldMinutes,
-      targetNetPnlPct: config.llm.targetNetPnlPct,
-    });
+    this.params =
+      options.params ??
+      strategyParams({
+        minHoldMinutes: config.llm.minHoldMinutes,
+        targetNetPnlPct: config.llm.targetNetPnlPct,
+      });
   }
 
   public getIncludedSymbols(): readonly string[] {
@@ -1082,7 +1093,12 @@ export class LlmTradeAdvisorService {
     readings: IndexReading[],
     now: Date,
   ): Promise<number> {
-    const day = summarizeDay(await this.todayRows(now), now);
+    const rows = await this.todayRows(now);
+    const ridden = await this.lookForRiderEntry(view, readings, now, rows);
+    if (ridden !== null) {
+      return ridden;
+    }
+    const day = summarizeDay(rows, now);
     const entry = decideEntry({ now, readings, day, vixPct: view.backdrop.vixPct }, this.params);
     if (entry.action === 'SKIP') {
       return this.storeSkip({
@@ -1145,6 +1161,59 @@ export class LlmTradeAdvisorService {
     return this.storeBuy({ view, readings, now, reading: entry.reading, candidates });
   }
 
+  /**
+   * Flat book: the VWAP rider (vwapRider.ts) gets the first look at its check time. Returns the
+   * rows stored for its BUY, or null when it does not buy, so the bot's own entry check runs.
+   */
+  private async lookForRiderEntry(
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+    rows: readonly DayRow[],
+  ): Promise<number | null> {
+    const decision = decideRiderEntry(
+      {
+        now,
+        readings,
+        flat: this.position === null,
+        riderTradesToday: riderTradesToday(rows, now),
+      },
+      this.params,
+    );
+    if (decision.action === 'SKIP') {
+      if (decision.reason !== 'rider-off' && decision.reason !== 'not-check-time') {
+        this.logger.info({ reason: decision.reason }, 'VWAP rider: no trade.');
+      }
+      return null;
+    }
+    const data = view.indexes.find((item) => item.index === decision.index);
+    const reading = readings.find((item) => item.index === decision.index);
+    const { candidates, rejected } =
+      data && data.spot !== null
+        ? buildCandidates(
+            {
+              chain: data.chain,
+              index: decision.index,
+              side: decision.side,
+              spot: data.spot,
+              step: data.step,
+              todayYmd: view.todayYmd,
+              indexDaily: view.indexDaily[decision.index] ?? [],
+              rankBy: 'premium',
+            },
+            this.params,
+          )
+        : { candidates: [], rejected: [] };
+    if (!reading || candidates.length === 0) {
+      this.logger.info(
+        { index: decision.index, side: decision.side, rejected: summarizeRejections(rejected) },
+        'VWAP rider: no contract passed the checks; the bot looks for its own entry.',
+      );
+      return null;
+    }
+    return this.storeBuy({ view, readings, now, reading, candidates, setup: 'vwap-rider' });
+  }
+
   /** Today's trend days by index, read back with today's rows on the first call of a day. */
   private async heldTrendDays(now: Date): Promise<Partial<Record<string, TrendDay>>> {
     await this.todayRows(now);
@@ -1169,6 +1238,7 @@ export class LlmTradeAdvisorService {
           return {
             ...row,
             trigger: snapshot?.trigger ?? null,
+            setup: snapshot?.position?.setup ?? snapshot?.entry?.setup ?? 'bot',
             netPnlInr: storedNetPnlInr(row, snapshot),
           };
         }),
@@ -1231,18 +1301,17 @@ export class LlmTradeAdvisorService {
     }
     const price = this.trackPrice(position, quote);
     const reading = readings.find((item) => item.index === position.index) ?? null;
-    this.trailStop(position, reading);
-    const check = checkPositionExit(
-      {
-        now,
-        position,
-        price: exitCheckPrice(quote, price),
-        lastPrice: price,
-        spot: view.spots[position.index] ?? null,
-        reading,
-      },
-      this.params,
-    );
+    if (!isRiderTrade(position)) {
+      this.trailStop(position, reading);
+    }
+    const check = this.exitCheck({
+      now,
+      position,
+      quote,
+      price,
+      spot: view.spots[position.index] ?? null,
+      reading,
+    });
     if (check.action === 'EXIT') {
       return this.storeExit({
         position,
@@ -1256,7 +1325,9 @@ export class LlmTradeAdvisorService {
       });
     }
     const netPnlInr = this.netPnlInr(position, price);
-    const rationale = describeHold({ position, price, netPnlInr, reading, params: this.params });
+    const rationale = isRiderTrade(position)
+      ? describeRiderHold({ position, price, netPnlInr, reading, params: this.params })
+      : describeHold({ position, price, netPnlInr, reading, params: this.params });
     const stored = await this.persist({
       asOf: now,
       batch: { decisions: [{ symbol: position.symbol, action: 'HOLD', rationale }] },
@@ -1289,10 +1360,39 @@ export class LlmTradeAdvisorService {
       netPnlInr,
       stopSpot: position.stopSpot,
       premiumStop: position.premiumStop,
-      lockArmed: position.peakPrice >= position.entryPrice + this.params.profitLockInr,
+      setup: position.setup ?? 'bot',
+      lockArmed:
+        !isRiderTrade(position) &&
+        position.peakPrice >= position.entryPrice + this.params.profitLockInr,
       profitLockPrice: this.profitLockPrice(position),
     });
     return stored;
+  }
+
+  /** The exit rules of the setup that bought the trade: the VWAP rider's, or the bot's own. */
+  private exitCheck(input: {
+    now: Date;
+    position: OpenTrade;
+    quote: MarketQuote | null;
+    price: number | null;
+    spot: number | null;
+    reading?: IndexReading | null;
+  }): ExitCheck {
+    const { now, position } = input;
+    if (isRiderTrade(position)) {
+      return checkRiderExit({ now, position, reading: input.reading ?? null }, this.params);
+    }
+    return checkPositionExit(
+      {
+        now,
+        position,
+        price: exitCheckPrice(input.quote, input.price),
+        lastPrice: input.price,
+        spot: input.spot,
+        ...(input.reading !== undefined ? { reading: input.reading } : {}),
+      },
+      this.params,
+    );
   }
 
   /**
@@ -1339,16 +1439,13 @@ export class LlmTradeAdvisorService {
       return;
     }
     const price = stale ? null : this.trackPrice(position, quote);
-    const check = checkPositionExit(
-      {
-        now,
-        position,
-        price: exitCheckPrice(quote, price),
-        lastPrice: price,
-        spot: spots[position.index] ?? null,
-      },
-      this.params,
-    );
+    const check = this.exitCheck({
+      now,
+      position,
+      quote,
+      price,
+      spot: spots[position.index] ?? null,
+    });
     if (check.action === 'EXIT') {
       await this.storeExit({ position, quote, reason: check.reason, now, trigger, spots });
     }
@@ -1396,8 +1493,10 @@ export class LlmTradeAdvisorService {
       return this.storeExit({ ...input, reason: check.reason });
     }
     if (check.action === 'SOLD') {
-      // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's.
+      // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's (a
+      // rider trade's stop never moves).
       const locked =
+        !isRiderTrade(position) &&
         this.params.profitStepInr > 0 &&
         profitLockLevelInr(position.entryPrice, position.peakPrice, this.params) !== null;
       return this.storeExit({
@@ -1471,6 +1570,8 @@ export class LlmTradeAdvisorService {
       // The latest HOLD carries the trailed stop; the BUY carries the planned one.
       stopSpot: latest?.stopSpot ?? buySnapshot?.entry?.plan?.stopSpot ?? null,
       premiumStop: latest?.premiumStop ?? buySnapshot?.entry?.plan?.premiumStop ?? null,
+      // A VWAP rider trade keeps its own exits after a restart.
+      setup: buySnapshot?.entry?.setup ?? bought?.setup ?? 'bot',
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
@@ -1535,6 +1636,8 @@ export class LlmTradeAdvisorService {
     reading: IndexReading;
     /** Contracts that passed every check, best first; the first one is bought. */
     candidates: ContractCandidate[];
+    /** The rules buying it; the bot's own unless the VWAP rider says otherwise. */
+    setup?: TradeSetup;
   }): Promise<number> {
     if (this.position) {
       throw new Error(
@@ -1545,9 +1648,12 @@ export class LlmTradeAdvisorService {
     if (!candidate) {
       throw new Error('A BUY needs at least one contract that passed the checks.');
     }
+    const setup = input.setup ?? 'bot';
+    const rider = setup === 'vwap-rider';
     const onlyOne = input.candidates.length === 1;
     const pickedBy = onlyOne ? 'only-candidate' : 'top-ranked';
     const fillPrice = candidate.ask;
+    const riderStop = rider ? riderPremiumStop(fillPrice, this.params) : null;
     const position: OpenTrade = {
       tuuid: randomUUID(),
       symbol: candidate.symbol,
@@ -1563,13 +1669,15 @@ export class LlmTradeAdvisorService {
       lotSize: candidate.lotSize,
       entryDelta: candidate.delta,
       entrySpot: input.view.spots[candidate.index] ?? input.reading.spot ?? null,
-      stopSpot: candidate.plan?.stopSpot ?? null,
-      premiumStop: candidate.plan?.premiumStop ?? null,
+      // A rider trade has no chart stop and a fixed stop on the option price.
+      stopSpot: rider ? null : (candidate.plan?.stopSpot ?? null),
+      premiumStop: riderStop ?? candidate.plan?.premiumStop ?? null,
+      setup,
       // The stop-loss order is placed the moment the buy fills.
       stopCheckedFrom: input.now,
       stopTriggeredAt: null,
     };
-    const chartPlan = input.reading.chart?.plans[candidate.side];
+    const chartPlan = rider ? undefined : input.reading.chart?.plans[candidate.side];
     const plan =
       candidate.plan && chartPlan
         ? {
@@ -1578,14 +1686,23 @@ export class LlmTradeAdvisorService {
             rewardToRisk: Number(chartPlan.rewardToRisk.toFixed(2)),
           }
         : null;
-    const rationale = describeBuy({
-      now: input.now,
-      candidate,
-      fillPrice,
-      reading: input.reading,
-      candidateCount: input.candidates.length,
-      params: this.params,
-    });
+    const rationale =
+      riderStop !== null
+        ? describeRiderBuy({
+            now: input.now,
+            candidate,
+            fillPrice,
+            premiumStop: riderStop,
+            params: this.params,
+          })
+        : describeBuy({
+            now: input.now,
+            candidate,
+            fillPrice,
+            reading: input.reading,
+            candidateCount: input.candidates.length,
+            params: this.params,
+          });
     const meta: DecisionMeta = {
       confidence: Math.abs(input.reading.score) / SIGNAL_NAMES.length,
     };
@@ -1611,9 +1728,11 @@ export class LlmTradeAdvisorService {
             score: input.reading.score,
             chosen: candidate.symbol,
             pickedBy,
-            pickerNote: onlyOne
-              ? 'Only one contract passed the checks.'
-              : `Top-ranked of ${input.candidates.length}: the strike closest to delta ${this.params.targetDelta}.`,
+            pickerNote: rider
+              ? `VWAP rider: the ask nearest ₹${this.params.rider.targetPremium} of ${input.candidates.length}.`
+              : onlyOne
+                ? 'Only one contract passed the checks.'
+                : `Top-ranked of ${input.candidates.length}: the strike closest to delta ${this.params.targetDelta}.`,
             candidates: input.candidates.map((item) => ({
               symbol: item.symbol,
               strike: item.strike,
@@ -1624,6 +1743,7 @@ export class LlmTradeAdvisorService {
               rank: item.rank,
             })),
             ...(plan ? { plan } : {}),
+            setup,
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: candidate.feeInr, lotSize: candidate.lotSize },
@@ -1638,6 +1758,7 @@ export class LlmTradeAdvisorService {
       sellPrice: null,
       trigger: 'cycle',
       netPnlInr: null,
+      setup,
     });
     this.lastQuotedPriceBySymbol[candidate.symbol] = candidate.ltp;
     this.applyDecisionState('BUY', candidate.symbol, candidate.token);
@@ -1646,6 +1767,8 @@ export class LlmTradeAdvisorService {
       tuuid: position.tuuid,
       fillPrice,
       pickedBy,
+      setup,
+      ...(riderStop !== null ? { premiumStop: riderStop } : {}),
       score: input.reading.score,
       ...(plan
         ? {
@@ -1771,7 +1894,7 @@ export class LlmTradeAdvisorService {
     // Held until the square-off of the day it was bought when priced from that day's candle.
     const exitAt =
       squareOffPrice !== null
-        ? istTimeOnDay(position.enteredAt, this.params.squareOffMinute)
+        ? istTimeOnDay(position.enteredAt, this.squareOffMinuteFor(position))
         : input.now;
     const netPnlInr = this.netPnlInr(position, exitPrice);
     const rationale = describeExit({
@@ -1827,6 +1950,7 @@ export class LlmTradeAdvisorService {
       sellPrice: exitPrice,
       trigger: input.trigger,
       netPnlInr,
+      setup: position.setup ?? 'bot',
     });
     this.applyDecisionState('EXIT', position.symbol, position.token);
     this.logDecision('EXIT', input.now, {
@@ -1849,7 +1973,7 @@ export class LlmTradeAdvisorService {
     if (position.token === null || position.token <= 0) {
       return null;
     }
-    const squareOff = istTimeOnDay(position.enteredAt, this.params.squareOffMinute);
+    const squareOff = istTimeOnDay(position.enteredAt, this.squareOffMinuteFor(position));
     try {
       const bars = await this.kite.getFiveMinuteCandles(
         position.token,
@@ -1865,6 +1989,11 @@ export class LlmTradeAdvisorService {
       );
       return null;
     }
+  }
+
+  /** The minute a trade must be sold by: 15:10 for a VWAP rider trade, else the bot's square-off. */
+  private squareOffMinuteFor(position: OpenPosition): number {
+    return isRiderTrade(position) ? this.params.rider.squareOffMinute : this.params.squareOffMinute;
   }
 
   /** Updates the last price and the best/worst premium seen; returns the usable price. */
@@ -1953,6 +2082,7 @@ export class LlmTradeAdvisorService {
       stopSpot: position.stopSpot,
       premiumStop: position.premiumStop,
       profitLockPrice: this.profitLockPrice(position),
+      setup: position.setup ?? 'bot',
     };
   }
 
@@ -1961,6 +2091,9 @@ export class LlmTradeAdvisorService {
    * ₹5 higher for every further ₹5); null until armed.
    */
   private profitLockPrice(position: OpenPosition): number | null {
+    if (isRiderTrade(position)) {
+      return null;
+    }
     const level = profitLockLevelInr(position.entryPrice, position.peakPrice, this.params);
     return level === null ? null : round(position.entryPrice + level);
   }

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import {
+  riderTradesToday,
+  stopTriggerPrice,
+  summarizeDay,
+  type DayRow,
+  type OpenPosition,
+} from '../src/strategy/decisionEngine.js';
 import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js';
 import {
   checkRiderExit,
@@ -135,5 +142,63 @@ describe('rider stop and contract', () => {
     expect(pick([190, 210])).toBe('S0');
     expect(pick([null, 0, 260])).toBe('S2');
     expect(pick([null])).toBeNull();
+  });
+});
+
+describe('rider trades beside the bot', () => {
+  const row = (
+    action: 'BUY' | 'EXIT',
+    hhmm: string,
+    setup: DayRow['setup'],
+    netPnlInr: number | null = null,
+  ): DayRow => ({
+    action,
+    decidedAt: ist(DAY, hhmm),
+    buyPrice: 200,
+    sellPrice: action === 'EXIT' ? 180 : null,
+    trigger: 'cycle',
+    netPnlInr,
+    setup,
+  });
+  const rows = [
+    row('BUY', '10:00', 'vwap-rider'),
+    row('EXIT', '11:00', 'vwap-rider', -1_500),
+    row('BUY', '11:20', 'bot'),
+    row('EXIT', '11:40', undefined, -700),
+  ];
+
+  it('leaves rider trades out of the bot’s trade and loss limits, but not its cooldown', () => {
+    expect(summarizeDay(rows, ist(DAY, '12:00'))).toEqual({
+      trades: 1,
+      losingTrades: 1,
+      lastExitAt: ist(DAY, '11:40'),
+      netPnlInr: -700,
+    });
+    expect(summarizeDay(rows.slice(0, 2), ist(DAY, '11:05')).lastExitAt).toEqual(ist(DAY, '11:00'));
+    expect(riderTradesToday(rows, ist(DAY, '12:00'))).toBe(1);
+    expect(riderTradesToday(rows, ist('2026-10-22', '10:00'))).toBe(0);
+  });
+
+  it('keeps a rider trade’s stop fixed while the bot’s rises with the profit lock', () => {
+    const position: OpenPosition = {
+      symbol: 'NIFTY26OCT24900CE',
+      index: 'NIFTY',
+      side: 'CE',
+      strike: 24_900,
+      expiry: '2026-10-27',
+      token: 1,
+      entryPrice: 200,
+      enteredAt: ist(DAY, '10:00'),
+      peakPrice: 260,
+      troughPrice: 200,
+      lotSize: 65,
+      entryDelta: 0.6,
+      entrySpot: 25_000,
+      stopSpot: null,
+      premiumStop: 160,
+      setup: 'vwap-rider',
+    };
+    expect(stopTriggerPrice(position, on)).toBe(160);
+    expect(stopTriggerPrice({ ...position, setup: 'bot' }, on)).toBeGreaterThan(200);
   });
 });
