@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { EXIT_REASONS } from './decisionEngine.js';
+import { EXIT_REASONS, TRADE_SETUPS } from './decisionEngine.js';
 
 export const SNAPSHOT_SCHEMA = 'rules-v1';
 
@@ -135,6 +135,8 @@ export const decisionSnapshotSchema = z.object({
         }),
       ),
       plan: entryPlanSchema.optional(),
+      /** The rules that bought it; absent on the bot's own rows from before the VWAP rider. */
+      setup: z.enum(TRADE_SETUPS).optional(),
     })
     .optional(),
   position: z
@@ -159,6 +161,8 @@ export const decisionSnapshotSchema = z.object({
       premiumStop: nullableNumber.optional(),
       /** Current ratcheting profit-lock price; null until buy + ₹10 is reached. */
       profitLockPrice: nullableNumber.optional(),
+      /** The rules that bought it and sell it; absent means the bot's own. */
+      setup: z.enum(TRADE_SETUPS).optional(),
     })
     .optional(),
   exit: z

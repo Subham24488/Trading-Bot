@@ -54,9 +54,16 @@ export const EXIT_REASONS = [
   'chart-stop',
   'profit-lock',
   'target-reached',
+  // VWAP rider (vwapRider.ts): the future closed on the wrong side of VWAP at a half-hour mark.
+  'vwap-cross',
 ] as const;
 
 export type ExitReason = (typeof EXIT_REASONS)[number];
+
+/** Which rules bought a trade: the bot's own entries, or the VWAP rider (vwapRider.ts). */
+export const TRADE_SETUPS = ['bot', 'vwap-rider'] as const;
+
+export type TradeSetup = (typeof TRADE_SETUPS)[number];
 
 export type DayStats = {
   trades: number;
@@ -103,7 +110,13 @@ export type OpenPosition = {
    * applies.
    */
   premiumStop: number | null;
+  /** The rules that bought it and so sell it; absent means the bot's own (`'bot'`). */
+  setup?: TradeSetup;
 };
+
+export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {
+  return position.setup === 'vwap-rider';
+}
 
 export type ExitCheck = { action: 'EXIT'; reason: ExitReason } | { action: 'HOLD' };
 
@@ -263,7 +276,7 @@ function readingGates(
   // A climax: the last few candles already moved several normal swings in the trade's direction.
   const burstAtr = chart?.burstAtr ?? null;
   const burst = burstAtr !== null && burstAtr * direction >= params.chart.maxBurstAtr;
-  if (stretched || burst) {
+  if (params.blockChasing && (stretched || burst)) {
     gates.push('chasing');
   }
   // Pullback entries check the candle's shape only: volume against earlier days' same slot
@@ -598,9 +611,13 @@ export function checkPositionExit(
 /**
  * The option price that triggers the trade's stop-loss order: the planned stop until the option
  * has been `profitLockInr` above its buy price, then the profit lock (with the defaults: the buy
- * price, then ₹5 higher for every further ₹5 gain). It only ever moves up.
+ * price, then ₹5 higher for every further ₹5 gain). It only ever moves up. A VWAP rider trade
+ * keeps its fixed stop: the ₹ profit lock would sell the rallies it is there to ride.
  */
 export function stopTriggerPrice(position: OpenPosition, params: StrategyParams): number {
+  if (isRiderTrade(position)) {
+    return position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
+  }
   const planned = position.premiumStop ?? position.entryPrice * (1 - params.stopLossPct / 100);
   const level =
     params.profitStepInr > 0
@@ -665,16 +682,24 @@ export type DayRow = {
   trigger: string | null;
   /** EXIT only: net ₹ after estimated charges, when known. */
   netPnlInr: number | null;
+  /** The rules behind the trade; absent means the bot's own. */
+  setup?: TradeSetup;
 };
 
+/**
+ * The bot's day: its own trades for the trade and loss limits and the day's net (VWAP rider
+ * trades have their own limit, `rider.maxTradesPerDay`), and the last exit of any trade for the
+ * cooldown.
+ */
 export function summarizeDay(rows: readonly DayRow[], now: Date): DayStats {
   const today = istClock(now).ymd;
   const todays = rows.filter((row) => istClock(row.decidedAt).ymd === today);
   const exits = todays.filter((row) => row.action === 'EXIT' && row.trigger !== 'startup');
+  const botExits = exits.filter((row) => !isRiderTrade(row));
   return {
-    trades: todays.filter((row) => row.action === 'BUY').length,
+    trades: todays.filter((row) => row.action === 'BUY' && !isRiderTrade(row)).length,
     // A trade sold just above its buy price can still lose after charges; that counts as a loss.
-    losingTrades: exits.filter((row) =>
+    losingTrades: botExits.filter((row) =>
       row.netPnlInr !== null
         ? row.netPnlInr < 0
         : row.buyPrice !== null && row.sellPrice !== null && row.sellPrice < row.buyPrice,
@@ -683,6 +708,14 @@ export function summarizeDay(rows: readonly DayRow[], now: Date): DayStats {
       (latest, row) => (latest && latest >= row.decidedAt ? latest : row.decidedAt),
       null,
     ),
-    netPnlInr: exits.reduce((sum, row) => sum + (row.netPnlInr ?? 0), 0),
+    netPnlInr: botExits.reduce((sum, row) => sum + (row.netPnlInr ?? 0), 0),
   };
+}
+
+/** VWAP rider trades bought today. */
+export function riderTradesToday(rows: readonly DayRow[], now: Date): number {
+  const today = istClock(now).ymd;
+  return rows.filter(
+    (row) => row.action === 'BUY' && isRiderTrade(row) && istClock(row.decidedAt).ymd === today,
+  ).length;
 }

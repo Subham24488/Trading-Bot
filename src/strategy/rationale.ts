@@ -3,6 +3,7 @@ import type { LevelKind } from './chart.js';
 import { formatClockTime, formatIstTime, minutesBetween } from './clock.js';
 import type { ContractCandidate, ContractPlan } from './contracts.js';
 import {
+  isRiderTrade,
   levelRoomPct,
   profitFloor,
   profitLockLevelInr,
@@ -357,6 +358,76 @@ export function describeBuy(input: {
   );
 }
 
+/** The rider's exit marks, "10:00, 10:30, 11:00 …" in words: "on the hour and half-hour". */
+function riderMarksText(params: StrategyParams): string {
+  const marks = [...params.rider.exitCheckMinutes].sort((left, right) => left - right);
+  return marks.length === 2 && marks[0] === 0 && marks[1] === 30
+    ? 'on the hour and half-hour'
+    : `at ${marks.map((minute) => `:${String(minute).padStart(2, '0')}`).join(' and ')} past each hour`;
+}
+
+/** VWAP rider BUY (vwapRider.ts): no votes, chart plan or ₹ profit lock. */
+export function describeRiderBuy(input: {
+  now: Date;
+  candidate: ContractCandidate;
+  fillPrice: number;
+  premiumStop: number;
+  params: StrategyParams;
+}): string {
+  const { candidate, fillPrice, params } = input;
+  const above = candidate.side === 'CE';
+  return finish(
+    `Bought 1 lot (${candidate.lotSize} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
+      `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
+      `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
+      `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
+      `Plan: sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +
+      `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
+      `and sell by ${formatClockTime(params.rider.squareOffMinute)} at the latest. ` +
+      `No profit lock: the trade is meant to ride the whole move.`,
+  );
+}
+
+/** VWAP rider HOLD: where the fixed stop and the average-price exit stand. */
+export function describeRiderHold(input: {
+  position: OpenPosition;
+  price: number | null;
+  netPnlInr: number | null;
+  reading: Pick<IndexReading, 'futuresPrice' | 'vwap'> | null;
+  params: StrategyParams;
+}): string {
+  const { position, params } = input;
+  const contract = describeContract(position);
+  const stopPrice = stopTriggerPrice(position, params);
+  const above = position.side === 'CE';
+  const exits =
+    `the stop-loss order sells at ${formatInr(stopPrice)}; it also sells if futures close ` +
+    `${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
+    `and by ${formatClockTime(params.rider.squareOffMinute)} at the latest`;
+  const pnlPct = pctChange(position.entryPrice, input.price);
+  if (input.price === null || pnlPct === null) {
+    return finish(
+      `Holding ${contract}, bought at ${formatInr(position.entryPrice)} to ride the day's move. ` +
+        `The latest price was not available; ${exits}.`,
+    );
+  }
+  const money =
+    input.netPnlInr === null
+      ? ''
+      : `, about ${formatSignedInr(input.netPnlInr)} on 1 lot after estimated charges`;
+  const { futuresPrice, vwap } = input.reading ?? { futuresPrice: null, vwap: null };
+  const onSide =
+    futuresPrice === null || vwap === null
+      ? ''
+      : (above ? futuresPrice > vwap : futuresPrice < vwap)
+        ? ` Futures are still ${above ? 'above' : 'below'} the day's average price, so the move is on.`
+        : ` Futures are ${above ? 'below' : 'above'} the day's average price for now; the next check decides.`;
+  return finish(
+    `Holding ${contract} to ride the day's move. Bought at ${formatInr(position.entryPrice)}, ` +
+      `now ${formatInr(input.price)} (${formatPct(pnlPct)}${money}).${onSide} Exits: ${exits}.`,
+  );
+}
+
 export function describeSkip(input: {
   now: Date;
   blockedBy: readonly GateId[];
@@ -469,8 +540,9 @@ const UNRESTORABLE_TEXT =
   'this open trade could not be rebuilt on start-up, so it was marked sold to keep one trade at a time';
 
 const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosition) => string> = {
-  'square-off': (p) =>
-    `it is ${formatClockTime(p.squareOffMinute)}, when every position is closed so nothing is carried overnight`,
+  'square-off': (p, position) =>
+    `it is ${formatClockTime(isRiderTrade(position) ? p.rider.squareOffMinute : p.squareOffMinute)}, ` +
+    'when every position is closed so nothing is carried overnight',
   'stale-position': () =>
     'this position was left open from an earlier day, so it was closed at the first chance',
   'stop-loss': (p, position) =>
@@ -514,6 +586,9 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
   },
   'target-reached': (p, position) =>
     `the option reached our ₹${p.takeProfitInr} profit target at ${formatInr(position.entryPrice + p.takeProfitInr)}`,
+  'vwap-cross': (p, position) =>
+    `futures closed ${position.side === 'CE' ? 'below' : 'above'} the day's average traded price ` +
+    `at one of the checks ${riderMarksText(p)}, so the day's move this trade was riding had turned`,
 };
 
 /** Planned loss on 1 lot at the premium stop, charges included; null without a planned stop. */

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { database } from '../database.js';
 import { formatIstTime, istClock } from '../strategy/clock.js';
-import { GATE_IDS, type GateId } from '../strategy/decisionEngine.js';
+import { GATE_IDS, type GateId, type TradeSetup } from '../strategy/decisionEngine.js';
 import { paramsVersion, strategyParams, tunableValues } from '../strategy/params.js';
 import { describeGate, formatInr } from '../strategy/rationale.js';
 import { parseDecisionSnapshot } from '../strategy/snapshot.js';
@@ -52,6 +52,8 @@ export type TradeReport = {
   bestPct: number | null;
   worstPct: number | null;
   legacy: boolean;
+  /** `bot` or `vwap-rider`. */
+  setup: TradeSetup;
   notes: string[];
   rationale: string;
   exitRationale: string | null;
@@ -152,6 +154,7 @@ function toTradeReport(trade: AnalyzedTrade): TradeReport {
     bestPct: trade.bestPct === null ? null : Number(trade.bestPct.toFixed(2)),
     worstPct: trade.worstPct === null ? null : Number(trade.worstPct.toFixed(2)),
     legacy: trade.legacy,
+    setup: trade.setup,
     notes: trade.notes,
     rationale: trade.rationale,
     exitRationale: trade.exitRationale,
@@ -215,6 +218,21 @@ function summaryLines(input: {
     `Suggestions: ${input.outcome.suggested.length} new, ${input.outcome.repeated.length} still open from earlier reviews, ` +
       `${input.outcome.heldBack.length} held back to avoid repeats or flip-flops.`,
   ];
+  const rider = closed.filter((trade) => trade.setup === 'vwap-rider');
+  if (rider.length > 0) {
+    const part = (label: string, trades: readonly AnalyzedTrade[]) => {
+      const won = trades.filter((trade) => (trade.pnlPct ?? 0) > 0).length;
+      const inr = trades.reduce((sum, trade) => sum + (trade.netPnlInr ?? 0), 0);
+      return `${label} ${trades.length} (${won} won, ${inr < 0 ? '−' : '+'}${formatInr(Math.abs(inr))})`;
+    };
+    lines.push(
+      `By setup: ${part(
+        'the bot’s own',
+        closed.filter((trade) => trade.setup !== 'vwap-rider'),
+      )}; ` +
+        `${part('VWAP rider', rider)}. Rider trades are reported but not used to tune the bot’s rules.`,
+    );
+  }
   if (input.legacyRows > 0) {
     lines.push(
       `${input.legacyRows} decisions came from the previous LLM-based logic; they are reported but not used to tune the rules.`,
@@ -289,8 +307,10 @@ export async function reviewTradingSessions(
 
   const trades = buildTrades(rows);
   const episodes = buildSkipEpisodes(rows, params);
+  // VWAP rider trades have their own fixed stop and exits, so they would skew the bot's settings.
   const tuningTrades = trades.filter(
-    (trade) => !trade.legacy && !trade.unclosed && !trade.startupExit,
+    (trade) =>
+      !trade.legacy && !trade.unclosed && !trade.startupExit && trade.setup !== 'vwap-rider',
   );
   const knownEpisodes = episodes.filter((episode) => episode.outcome !== 'unknown');
   const hits = evaluateRules({ trades: tuningTrades, episodes: knownEpisodes }, params);

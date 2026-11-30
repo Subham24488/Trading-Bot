@@ -228,10 +228,18 @@ export function buildCandidates(
     todayYmd: string;
     indexDaily: readonly DailyBar[];
     plan?: TradePlanInput;
+    /**
+     * `delta` (the bot): strikes near `targetDelta` within `strikeBand`, the delta band and the
+     * fee target. `premium` (the VWAP rider): any strike, ranked by how close its ask is to
+     * `rider.targetPremium`; the price, spread, interest and IV checks still apply, the delta
+     * band, fee target and chart plan do not (the rider has its own stop and exits).
+     */
+    rankBy?: 'delta' | 'premium';
   },
   params: StrategyParams,
 ): { candidates: ContractCandidate[]; rejected: CandidateRejection[] } {
   const atm = atmStrike(input.spot, input.step);
+  const byPremium = input.rankBy === 'premium';
   const rejected: CandidateRejection[] = [];
   const accepted: Array<Omit<ContractCandidate, 'rank'>> = [];
 
@@ -240,7 +248,7 @@ export function buildCandidates(
       continue;
     }
     const stepsFromAtm = Math.round((row.strike - atm) / input.step);
-    if (Math.abs(stepsFromAtm) > params.strikeBand) {
+    if (!byPremium && Math.abs(stepsFromAtm) > params.strikeBand) {
       continue;
     }
     const reject = (reason: string) => rejected.push({ symbol: row.symbol, reason });
@@ -276,8 +284,7 @@ export function buildCandidates(
     });
     if (
       greeks.absDelta === null ||
-      greeks.absDelta < params.minDelta ||
-      greeks.absDelta > params.maxDelta
+      (!byPremium && (greeks.absDelta < params.minDelta || greeks.absDelta > params.maxDelta))
     ) {
       reject('moves too little or too much with the index');
       continue;
@@ -291,12 +298,12 @@ export function buildCandidates(
       quantity: row.lotSize,
       targetNetPnlPct: params.targetNetPnlPct,
     });
-    if (!clearsFees) {
+    if (!byPremium && !clearsFees) {
       reject('charges would eat the profit target');
       continue;
     }
     let plan: ContractPlan | null = null;
-    if (input.plan) {
+    if (input.plan && !byPremium) {
       const checked = planContract(
         { ask: row.ask, bid: row.bid, lotSize: row.lotSize },
         greeks.absDelta,
@@ -337,9 +344,14 @@ export function buildCandidates(
     });
   }
 
+  const distance = (candidate: Omit<ContractCandidate, 'rank'>) =>
+    byPremium
+      ? Math.abs(candidate.ask - params.rider.targetPremium)
+      : Math.abs(candidate.delta - params.targetDelta);
   accepted.sort(
     (left, right) =>
-      Math.abs(left.delta - params.targetDelta) - Math.abs(right.delta - params.targetDelta) ||
+      distance(left) - distance(right) ||
+      (byPremium ? left.ask - right.ask : 0) ||
       left.spreadPct - right.spreadPct ||
       right.oi - left.oi,
   );

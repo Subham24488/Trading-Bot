@@ -622,6 +622,10 @@ export const RULES: readonly EnhancementRule[] = [
     },
     citations: ['wilder-1978', 'brock-lakonishok-lebaron-1992'],
     evaluate: ({ trades, episodes }, params) => {
+      // With the chasing check off, its limit changes nothing, so there is nothing to suggest.
+      if (!params.blockChasing) {
+        return null;
+      }
       const stretched = trades.filter((trade) => {
         const rsi = trade.entry?.rsi;
         if (rsi === null || rsi === undefined) {

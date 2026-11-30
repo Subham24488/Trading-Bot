@@ -78,6 +78,7 @@ const { SimulationService } = await import('../src/simulation/SimulationService.
 const { DecisionRunLock } = await import('../src/llm/decisionRunLock.js');
 const { LlmTradeAdvisorService } = await import('../src/llm/LlmTradeAdvisorService.js');
 const { persistDecisions } = await import('../src/llm/decisionStore.js');
+const { DEFAULT_STRATEGY } = await import('../src/strategy/params.js');
 
 afterAll(async () => {
   await rm(simulationDir, { recursive: true, force: true });
@@ -518,6 +519,40 @@ describe('SimulationService', () => {
         first.trades.map((trade) => trade.buyAt),
       );
       expect(second.netPnlInr).toBe(first.netPnlInr);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays the VWAP rider when its settings are passed, reporting each trade’s setup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ist('2026-10-22', '18:00'));
+    try {
+      const simulator = new SimulationService({
+        llm: unusedLlm(),
+        kite: recorderBroker(recordedDay()),
+        news: { fetchIndexNewsOn: vi.fn().mockResolvedValue([]) },
+        logger: logger(),
+        runLock: new DecisionRunLock(),
+        params: { ...DEFAULT_STRATEGY, rider: { ...DEFAULT_STRATEGY.rider, enabled: true } },
+      });
+      const result = await simulator.run({ date: DAY, indexes: ['NIFTY'] });
+      const [rider, ...rest] = result.trades;
+      // The 10:00 cycle on the uptrend day: futures above VWAP, so a call.
+      expect(rider).toMatchObject({
+        setup: 'vwap-rider',
+        buyAt: new Date(ist(DAY, '10:00').getTime() + 20_000).toISOString(),
+      });
+      expect(rider?.symbol).toMatch(/CE$/);
+      expect(['vwap-cross', 'stop-loss', 'square-off']).toContain(rider?.exitReason);
+      // Sold by 15:10, and the bot's own 10:10 buy waited while the rider trade was open.
+      expect(new Date(rider!.exitAt!).getTime()).toBeLessThanOrEqual(
+        new Date(ist(DAY, '15:10').getTime() + 20_000).getTime(),
+      );
+      for (const trade of rest) {
+        expect(trade.setup).toBe('bot');
+        expect(trade.buyAt >= rider!.exitAt!).toBe(true);
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -48,6 +48,8 @@ const params = MOMENTUM_RULES;
 const current = DEFAULT_STRATEGY;
 /** The defaults with the pullback rule turned back on (it is off since 2026-11-23). */
 const withPullback: StrategyParams = { ...current, requirePullback: true };
+/** The defaults with the chasing check turned off. */
+const withoutChasing: StrategyParams = { ...current, blockChasing: false };
 const JARGON = /\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i;
 
 function chainRow(
@@ -782,6 +784,15 @@ describe('pullback entries (the defaults)', () => {
       params: current,
     });
     expect(text).toContain('major market-moving news came out in the last 30 minutes');
+  });
+
+  it('buys after a climax run when the chasing check is turned off', () => {
+    expect(current.blockChasing).toBe(true);
+    const climax = bounceInDowntrend({ burstAtr: -3 });
+    expect(decide(climax, bearishVotes, withoutChasing)).toMatchObject({
+      action: 'BUY',
+      side: 'PE',
+    });
   });
 
   it('buys in the 15-minute trend wherever the price is, without waiting for a pullback', () => {

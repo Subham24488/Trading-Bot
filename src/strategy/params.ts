@@ -85,6 +85,28 @@ export type TrendDayParams = {
 };
 
 /**
+ * VWAP rider (vwapRider.ts): a second setup that only trades while the bot is flat. At
+ * `checkMinute` it buys the side of VWAP the future is on and holds it with wide exits, so a
+ * rally the bot's ₹ profit lock sells early is still ridden. 45-session replay (2026-11-30, real
+ * Zerodha prices): bot +₹34,958 alone, +₹57,197 with the rider; 27 rider trades won 52%.
+ */
+export type RiderParams = {
+  /** Off by default; paper trading turns it on first. */
+  enabled: boolean;
+  /** The one minute (IST) the rider may buy. */
+  checkMinute: number;
+  /** The strike whose ask is nearest this (₹) is bought. */
+  targetPremium: number;
+  /** Stop on the option price, % below the buy price; it never ratchets. */
+  stopLossPct: number;
+  /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
+  exitCheckMinutes: readonly number[];
+  /** Rider trades are sold at this minute (IST) at the latest. */
+  squareOffMinute: number;
+  maxTradesPerDay: number;
+};
+
+/**
  * `pullback`: the 15-minute trend picks the side and a BUY waits for the price to come back to
  * value with a confirming candle; only the market-backdrop votes can block it. `momentum`: the
  * earlier rules, where the 8 votes pick the side and must agree.
@@ -118,6 +140,12 @@ export type StrategyParams = {
    * buys in the 15-minute trend's direction wherever the price is.
    */
   requirePullback: boolean;
+  /**
+   * Skip a BUY that would chase a stretched move: momentum at `rsiChaseLimit` or beyond, or the
+   * last few candles already `chart.maxBurstAtr` normal swings in the trade's direction. False
+   * buys whatever the run-up.
+   */
+  blockChasing: boolean;
   rsiChaseLimit: number;
   maxVixRiseForCallsPct: number;
   newsLookbackMinutes: number;
@@ -198,6 +226,7 @@ export type StrategyParams = {
   signals: SignalThresholds;
   chart: ChartParams;
   trendDay: TrendDayParams;
+  rider: RiderParams;
 };
 
 export const DEFAULT_STRATEGY: StrategyParams = {
@@ -221,6 +250,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // Off since 2026-11-23: with the pullback, 20-day average, expiry-day and day-lock checks off,
   // the 45-session backtest made +₹30,890 on 152 trades against +₹22,794 on 37.
   requirePullback: false,
+  // Back on since 2026-11-30: a 49-session replay (real prices, after charges) made +₹46,680 with
+  // it against +₹37,672 without, drawdown −₹2,396 against −₹4,476.
+  blockChasing: true,
   rsiChaseLimit: 75,
   maxVixRiseForCallsPct: 8,
   // 45-session backtest (2026-11-23): a 30-minute block made +₹1,117 more than 60 minutes.
@@ -337,6 +369,17 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     firstHourRangeOfDayRange: 0.6,
     breakoutFromMinute: 10 * 60,
     breakoutVolumeMultiple: 1.5,
+  },
+  // Of 7 check times tested (10:00–13:00), all made money; 10:00 made the most (+₹41,095).
+  rider: {
+    enabled: false,
+    checkMinute: 10 * 60,
+    targetPremium: 200,
+    stopLossPct: 20,
+    exitCheckMinutes: [0, 30],
+    // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
+    squareOffMinute: 15 * 60 + 10,
+    maxTradesPerDay: 1,
   },
 };
 
