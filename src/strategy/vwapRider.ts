@@ -39,6 +39,21 @@ export type RiderExitCheck = { action: 'EXIT'; reason: RiderExitReason } | { act
  */
 const CHECK_WINDOW_MINUTES = 5;
 
+/**
+ * Whether the rider runs, from `RIDER_ENABLED` and `RIDER_LIVE`: it is off unless asked for, and in
+ * live trading it also needs `RIDER_LIVE`, so turning it on for paper trading cannot reach live
+ * decisions by accident. Missing settings count as off. `blocked`: asked for but kept off by live
+ * mode.
+ */
+export function riderSwitch(
+  settings: { enabled?: boolean; live?: boolean } | undefined,
+  tradingMode: string | undefined,
+): { enabled: boolean; blocked: boolean } {
+  const requested = settings?.enabled === true;
+  const allowed = tradingMode === 'paper' || settings?.live === true;
+  return { enabled: requested && allowed, blocked: requested && !allowed };
+}
+
 /** The side of VWAP the future is on; null when either is unknown or they are equal. */
 export function vwapSide(reading: RiderReading): OptionSide | null {
   const { futuresPrice, vwap } = reading;

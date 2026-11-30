@@ -1,0 +1,61 @@
+# VWAP rider
+
+A second setup beside the bot's own entries, built to ride rallies the bot's ₹ profit lock sells
+early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings: `rider` in
+[src/strategy/params.ts](../src/strategy/params.ts).
+
+## Rules
+
+- **When:** the 10:00 IST cycle (one that runs up to 4 minutes late still counts), only while no
+  trade is open, at most one rider trade a day. It gets the first look; when it does not buy, the
+  bot's own entry check runs as usual.
+- **Side:** calls when the NIFTY future is above today's VWAP, puts when below; no trade when it
+  sits exactly on VWAP or the data is missing.
+- **Contract:** the ask nearest ₹200 that passes the price, spread, open-interest and IV checks
+  (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
+- **Exits, first of:** the option 20% under the buy price (a fixed stop-loss order; it never
+  ratchets); the future closing on the wrong side of VWAP at :00 or :30 (`vwap-cross`); 15:10.
+- **Beside the bot:** one open trade at a time, as always. Rider trades do not count toward the
+  bot's trade or loss limits or its day net; the 10-minute cooldown applies after any exit.
+- **Records:** `setup: 'vwap-rider'` on the BUY and position snapshots, so a restart keeps the
+  rider's rules; rationales say "the day's average traded price" instead of "VWAP".
+
+## Switching it on
+
+| `.env`                                     | Effect                                                    |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `RIDER_ENABLED=false` (default)            | Off.                                                      |
+| `RIDER_ENABLED=true`, `TRADING_MODE=paper` | On.                                                       |
+| `RIDER_ENABLED=true`, `TRADING_MODE=live`  | Stays off (a warning is logged) unless `RIDER_LIVE=true`. |
+
+Restart the server after changing `.env`; the start-up log says `VWAP rider is on.` when it runs.
+Replays (`POST /api/v1/llm/simulate/decisions/start`) follow the same switches.
+
+## Evidence so far (2026-11-30)
+
+45 recorded sessions (16 Sep–19 Nov 2026), real Zerodha 1-minute option prices, 1 lot, after
+charges, replayed through `SimulationService`:
+
+|             | Trades | Net      | Max drawdown | Worst day |
+| ----------- | ------ | -------- | ------------ | --------- |
+| Bot alone   | 104    | +₹34,958 | −₹3,986      | −₹1,760   |
+| Bot + rider | 100    | +₹59,621 | −₹7,002      | −₹3,863   |
+| ↳ rider     | 29     | +₹45,970 |              |           |
+
+Limits: one short, trending window; most profit from a few days (6 Nov +₹13,510, 19 Nov
++₹10,177); the recorded options were 2–9 weeks from expiry, while live trades use the nearest
+weekly with at least 2 trading days left, so time decay will cost more; 10:00 was the best of 7
+check times tried.
+
+## Paper trading and go/no-go
+
+1. Set `RIDER_ENABLED=true` with `TRADING_MODE=paper` and run at least **20 sessions**.
+2. Review them with `POST /trading/session-review`: the summary has a "By setup" line, and
+   `trades[].setup` marks each trade. Rider trades are not used to tune the bot's settings.
+3. **Go** to live only if all hold over those sessions:
+   - rider net is positive after charges;
+   - its worst day is within ₹4,500 a lot;
+   - it beat the bot trades it blocked (in the replay those were worth ₹18,856 over 45 sessions);
+   - no sign that weekly-expiry decay eats the winners (compare rider P&L on Mon–Tue entries,
+     which use next week's contract, with Wed–Fri).
+4. Live: `RIDER_LIVE=true`, 1 lot, reviewed again after 20 more sessions.

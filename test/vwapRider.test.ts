@@ -13,6 +13,7 @@ import {
   decideRiderEntry,
   nearestToTargetPremium,
   riderPremiumStop,
+  riderSwitch,
   type RiderReading,
 } from '../src/strategy/vwapRider.js';
 import { ist } from './marketFixtures.js';
@@ -200,5 +201,37 @@ describe('rider trades beside the bot', () => {
     };
     expect(stopTriggerPrice(position, on)).toBe(160);
     expect(stopTriggerPrice({ ...position, setup: 'bot' }, on)).toBeGreaterThan(200);
+  });
+});
+
+describe('riderSwitch (RIDER_ENABLED / RIDER_LIVE)', () => {
+  it('is off unless asked for, and missing settings count as off', () => {
+    expect(riderSwitch({ enabled: false, live: false }, 'paper')).toEqual({
+      enabled: false,
+      blocked: false,
+    });
+    expect(riderSwitch(undefined, undefined)).toEqual({ enabled: false, blocked: false });
+  });
+
+  it('runs in paper trading when asked for', () => {
+    expect(riderSwitch({ enabled: true, live: false }, 'paper')).toEqual({
+      enabled: true,
+      blocked: false,
+    });
+  });
+
+  it('stays off in live trading without RIDER_LIVE, and runs with it', () => {
+    expect(riderSwitch({ enabled: true, live: false }, 'live')).toEqual({
+      enabled: false,
+      blocked: true,
+    });
+    expect(riderSwitch({ enabled: true, live: true }, 'live')).toEqual({
+      enabled: true,
+      blocked: false,
+    });
+    expect(riderSwitch({ enabled: false, live: true }, 'live')).toEqual({
+      enabled: false,
+      blocked: false,
+    });
   });
 });

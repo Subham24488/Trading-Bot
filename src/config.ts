@@ -45,6 +45,10 @@ const environmentSchema = z
     KITE_INSTRUMENTS_PATH: z.string().min(1).default('data/kite-instruments.json'),
     KITE_INDEX_UNDERLYINGS_PATH: z.string().min(1).default('data/kite-index-underlyings.json'),
     STRATEGY_LEDGER_PATH: z.string().min(1).default('data/strategy-enhancements.json'),
+    // VWAP rider (src/strategy/vwapRider.ts): off unless 'true'; in live mode it also needs
+    // RIDER_LIVE='true'.
+    RIDER_ENABLED: z.enum(['true', 'false']).default('false'),
+    RIDER_LIVE: z.enum(['true', 'false']).default('false'),
   })
   .superRefine((environment, context) => {
     if (
@@ -137,5 +141,9 @@ export const config = {
   },
   review: {
     ledgerPath: parsedEnvironment.STRATEGY_LEDGER_PATH,
+  },
+  rider: {
+    enabled: parsedEnvironment.RIDER_ENABLED === 'true',
+    live: parsedEnvironment.RIDER_LIVE === 'true',
   },
 } as const;

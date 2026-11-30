@@ -520,4 +520,64 @@ describe('reviewTradingSessions', () => {
     expect(ledger.version).toBe(1);
     expect(ledger.days).toEqual({});
   });
+
+  it('reports VWAP rider trades by setup and leaves them out of tuning', async () => {
+    const riderEntry = {
+      index: 'NIFTY',
+      side: 'CE' as const,
+      score: 0,
+      chosen: 'NIFTY26OCT24900CE',
+      pickedBy: 'top-ranked' as const,
+      pickerNote: 'VWAP rider: the ask nearest ₹200 of 3.',
+      candidates: [],
+      setup: 'vwap-rider' as const,
+    };
+    const riderPosition = {
+      ...position,
+      symbol: 'NIFTY26OCT24900CE',
+      setup: 'vwap-rider' as const,
+    };
+    findMany.mockResolvedValue([
+      {
+        ...row('10:00', 'BUY', {
+          symbol: 'NIFTY26OCT24900CE',
+          marketSnapshot: snapshot({ entry: riderEntry, position: riderPosition }),
+        }),
+        buyPrice: '200.0000',
+      },
+      {
+        ...row('15:10', 'EXIT', {
+          symbol: 'NIFTY26OCT24900CE',
+          marketSnapshot: snapshot({
+            position: { ...riderPosition, netPnlInr: 3_000 },
+            exit: { reason: 'square-off', priceSource: 'bid' },
+          }),
+        }),
+        buyPrice: '200.0000',
+        sellPrice: '250.0000',
+      },
+      { ...row('11:00', 'BUY', { buyPrice: 100 }), buyPrice: '100.0000' },
+      {
+        ...row('11:30', 'EXIT', {
+          marketSnapshot: snapshot({
+            position: { ...position, netPnlInr: -700 },
+            exit: { reason: 'stop-loss', priceSource: 'bid' },
+          }),
+        }),
+        buyPrice: '100.0000',
+        sellPrice: '90.0000',
+      },
+    ]);
+    const result = await reviewTradingSessions('2026-10-21', '2026-10-21', {
+      ledgerPath: path.join(directory, 'rider-ledger.json'),
+      now: ist('18:00'),
+    });
+
+    expect(result.trades.map((trade) => trade.setup)).toEqual(['vwap-rider', 'bot']);
+    expect(result.summary.join(' ')).toContain(
+      'By setup: the bot’s own 1 (0 won, −₹700.00); VWAP rider 1 (1 won, +₹3,000.00)',
+    );
+    // Only the bot's trade counts toward the tuning sample.
+    expect(result.notes.join(' ')).toContain('Only 1 rules-based trades');
+  });
 });

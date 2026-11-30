@@ -1,5 +1,5 @@
 import { istClock, minutesBetween } from '../strategy/clock.js';
-import { floorExitReason, profitFloor } from '../strategy/decisionEngine.js';
+import { floorExitReason, profitFloor, type TradeSetup } from '../strategy/decisionEngine.js';
 import { pctChange, type OptionSide } from '../strategy/indicators.js';
 import type { StrategyParams } from '../strategy/params.js';
 import { parseDecisionSnapshot, type DecisionSnapshot } from '../strategy/snapshot.js';
@@ -35,6 +35,8 @@ export type AnalyzedTrade = {
   tuuid: string | null;
   /** Made by the old LLM-based loop (no rules-v1 snapshot). */
   legacy: boolean;
+  /** The rules that bought it: the bot's own, or the VWAP rider (reported, not used for tuning). */
+  setup: TradeSetup;
   entryAt: Date;
   exitAt: Date | null;
   entryPrice: number | null;
@@ -291,6 +293,7 @@ function analyzeTrade(
     symbol: buy.symbol,
     tuuid: buy.tuuid ?? null,
     legacy: buySnapshot === null,
+    setup: buySnapshot?.entry?.setup ?? 'bot',
     entryAt: buy.decidedAt,
     exitAt: exit?.decidedAt ?? null,
     entryPrice,

@@ -132,7 +132,12 @@ import {
   describeSkip,
   describeUnrestorableExit,
 } from '../strategy/rationale.js';
-import { checkRiderExit, decideRiderEntry, riderPremiumStop } from '../strategy/vwapRider.js';
+import {
+  checkRiderExit,
+  decideRiderEntry,
+  riderPremiumStop,
+  riderSwitch,
+} from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
 import type { TrendDay } from '../strategy/trendDay.js';
 import {
@@ -307,12 +312,25 @@ export class LlmTradeAdvisorService {
       news: options.news,
       logger: options.logger,
     });
-    this.params =
-      options.params ??
-      strategyParams({
-        minHoldMinutes: config.llm.minHoldMinutes,
-        targetNetPnlPct: config.llm.targetNetPnlPct,
-      });
+    this.params = options.params ?? this.paramsFromEnvironment();
+  }
+
+  /** `strategyParams` from the environment, with the VWAP rider on only where RIDER_* allow it. */
+  private paramsFromEnvironment(): StrategyParams {
+    const base = strategyParams({
+      minHoldMinutes: config.llm.minHoldMinutes,
+      targetNetPnlPct: config.llm.targetNetPnlPct,
+    });
+    const rider = riderSwitch(config.rider, config.tradingMode);
+    if (rider.blocked) {
+      this.logger.warn(
+        { tradingMode: config.tradingMode },
+        'VWAP rider stays off: RIDER_ENABLED is set, but live trading also needs RIDER_LIVE=true.',
+      );
+    } else if (rider.enabled) {
+      this.logger.info({ tradingMode: config.tradingMode }, 'VWAP rider is on.');
+    }
+    return { ...base, rider: { ...base.rider, enabled: rider.enabled } };
   }
 
   public getIncludedSymbols(): readonly string[] {
