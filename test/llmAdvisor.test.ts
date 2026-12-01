@@ -1465,6 +1465,9 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         2,
       );
       expect(buy?.rationale).toContain("to ride the day's move");
+      expect(buy?.rationale).toContain(
+        'Once it is ₹50 above the buy price, the stop-loss order moves up to keep 60% of its best gain',
+      );
       expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
       expect(completeJson).not.toHaveBeenCalled();
     } finally {
@@ -1476,8 +1479,9 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, buy, entry, at, setFuturesOverVwap } = await riderBuy();
-      // +30%, then back to −10%: the bot's ratchet would have sold near its buy price.
-      at(entry * 1.3);
+      // +₹40 (short of the rider's ₹50 lock), then back to −10%: the bot's ratchet would have sold
+      // near its buy price.
+      at(entry + 40);
       vi.setSystemTime(ist('2026-10-21', '10:05'));
       await advisor.runDecisionCycle();
       at(entry * 0.9);
@@ -1513,7 +1517,8 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, entry, at } = await riderBuy();
-      at(entry * 1.3);
+      // +₹40: short of the ₹50 that starts the rider's profit lock.
+      at(entry + 40);
       vi.setSystemTime(ist('2026-10-21', '10:05'));
       await advisor.runDecisionCycle();
       // Just under the stop, within the stop-loss order's ₹5 limit (a gap further down would wait
@@ -1525,6 +1530,36 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         action: 'EXIT',
         marketSnapshot: { exit: { reason: 'stop-loss' } },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps 60% of the best gain once a rider trade is ₹50 up, and sells there as a profit lock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at } = await riderBuy();
+      at(entry + 60);
+      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      await advisor.runDecisionCycle();
+      const hold = rows().at(-1);
+      expect(hold?.action).toBe('HOLD');
+      const best = Number(hold?.currentPrice) - entry;
+      const lock = entry + best * 0.6;
+      expect(hold?.marketSnapshot.position?.profitLockPrice).toBeCloseTo(lock, 2);
+      expect(hold?.rationale).toContain('the profit lock, keeping 60% of its best gain');
+      // Back to ₹2 under the lock (within the stop-loss order's ₹5 limit): sold as a profit lock.
+      at(lock - 2);
+      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      await advisor.runDecisionCycle();
+      const exit = rows().at(-1);
+      expect(exit).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'profit-lock' } },
+      });
+      expect(Number(exit?.sellPrice)).toBeGreaterThan(entry);
+      expect(exit?.rationale).toContain('slipped back to its profit lock');
+      expect(exit?.rationale).toContain('keeps 60% of its best gain');
     } finally {
       vi.useRealTimers();
     }

@@ -104,6 +104,7 @@ import {
   checkStopOrder,
   isRiderTrade,
   profitLockLevelInr,
+  riderLockPrice,
   decideEntry,
   riderTradesToday,
   summarizeDay,
@@ -1379,9 +1380,9 @@ export class LlmTradeAdvisorService {
       stopSpot: position.stopSpot,
       premiumStop: position.premiumStop,
       setup: position.setup ?? 'bot',
-      lockArmed:
-        !isRiderTrade(position) &&
-        position.peakPrice >= position.entryPrice + this.params.profitLockInr,
+      lockArmed: isRiderTrade(position)
+        ? this.profitLockPrice(position) !== null
+        : position.peakPrice >= position.entryPrice + this.params.profitLockInr,
       profitLockPrice: this.profitLockPrice(position),
     });
     return stored;
@@ -1511,12 +1512,11 @@ export class LlmTradeAdvisorService {
       return this.storeExit({ ...input, reason: check.reason });
     }
     if (check.action === 'SOLD') {
-      // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's (a
-      // rider trade's stop never moves).
-      const locked =
-        !isRiderTrade(position) &&
-        this.params.profitStepInr > 0 &&
-        profitLockLevelInr(position.entryPrice, position.peakPrice, this.params) !== null;
+      // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's.
+      const locked = isRiderTrade(position)
+        ? riderLockPrice(position, this.params) !== null
+        : this.params.profitStepInr > 0 &&
+          profitLockLevelInr(position.entryPrice, position.peakPrice, this.params) !== null;
       return this.storeExit({
         ...input,
         reason: locked ? 'profit-lock' : 'stop-loss',
@@ -2106,11 +2106,13 @@ export class LlmTradeAdvisorService {
 
   /**
    * Price the ratcheting profit lock sells below (the buy price once the option is ₹10 up, then
-   * ₹5 higher for every further ₹5); null until armed.
+   * ₹5 higher for every further ₹5; for a VWAP rider trade, 60% of its best gain once it is ₹50
+   * up); null until armed.
    */
   private profitLockPrice(position: OpenPosition): number | null {
     if (isRiderTrade(position)) {
-      return null;
+      const lock = riderLockPrice(position, this.params);
+      return lock === null ? null : round(lock);
     }
     const level = profitLockLevelInr(position.entryPrice, position.peakPrice, this.params);
     return level === null ? null : round(position.entryPrice + level);

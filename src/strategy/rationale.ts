@@ -4,6 +4,7 @@ import { formatClockTime, formatIstTime, minutesBetween } from './clock.js';
 import type { ContractCandidate, ContractPlan } from './contracts.js';
 import {
   isRiderTrade,
+  riderLockPrice,
   levelRoomPct,
   profitFloor,
   profitLockLevelInr,
@@ -366,7 +367,20 @@ function riderMarksText(params: StrategyParams): string {
     : `at ${marks.map((minute) => `:${String(minute).padStart(2, '0')}`).join(' and ')} past each hour`;
 }
 
-/** VWAP rider BUY (vwapRider.ts): no votes, chart plan or ₹ profit lock. */
+/** "60% of its best gain": the share the rider's profit lock keeps. */
+function riderKeepText(params: StrategyParams): string {
+  return `${Math.round(params.rider.lockKeepFraction * 100)}% of its best gain`;
+}
+
+/** The rider's profit lock as planned at BUY. */
+function riderLockPlanText(params: StrategyParams): string {
+  return params.rider.lockFromInr > 0
+    ? `Once it is ₹${params.rider.lockFromInr} above the buy price, the stop-loss order moves up to keep ` +
+        `${riderKeepText(params)}, rising as the gain grows; there is no target sell, so a strong move is ridden.`
+    : 'No profit lock: the trade is meant to ride the whole move.';
+}
+
+/** VWAP rider BUY (vwapRider.ts): no votes or chart plan, and a late profit lock. */
 export function describeRiderBuy(input: {
   now: Date;
   candidate: ContractCandidate;
@@ -384,11 +398,11 @@ export function describeRiderBuy(input: {
       `Plan: sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +
       `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
       `and sell by ${formatClockTime(params.rider.squareOffMinute)} at the latest. ` +
-      `No profit lock: the trade is meant to ride the whole move.`,
+      riderLockPlanText(params),
   );
 }
 
-/** VWAP rider HOLD: where the fixed stop and the average-price exit stand. */
+/** VWAP rider HOLD: where the stop (or its profit lock) and the average-price exit stand. */
 export function describeRiderHold(input: {
   position: OpenPosition;
   price: number | null;
@@ -400,8 +414,14 @@ export function describeRiderHold(input: {
   const contract = describeContract(position);
   const stopPrice = stopTriggerPrice(position, params);
   const above = position.side === 'CE';
+  const locked = riderLockPrice(position, params) !== null;
+  const lockText = locked
+    ? ` (the profit lock, keeping ${riderKeepText(params)} of ${formatInr(position.peakPrice - position.entryPrice)})`
+    : params.rider.lockFromInr > 0
+      ? ` (it moves up to keep ${riderKeepText(params)} once the option reaches ${formatInr(position.entryPrice + params.rider.lockFromInr)})`
+      : '';
   const exits =
-    `the stop-loss order sells at ${formatInr(stopPrice)}; it also sells if futures close ` +
+    `the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; it also sells if futures close ` +
     `${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
     `and by ${formatClockTime(params.rider.squareOffMinute)} at the latest`;
   const pnlPct = pctChange(position.entryPrice, input.price);
@@ -571,6 +591,12 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
       : `${position.index} ${position.side === 'CE' ? 'fell below' : 'rose above'} ${wholeNumber.format(position.stopSpot)}, ` +
         `past the ${position.side === 'CE' ? 'low' : 'high'} that supported the trade, so the chart no longer backed it`,
   'profit-lock': (p, position) => {
+    if (isRiderTrade(position)) {
+      return (
+        `the option had gained ${formatInr(position.peakPrice - position.entryPrice)} and slipped back to its profit lock at ` +
+        `${formatInr(riderLockPrice(position, p) ?? position.entryPrice)}, which keeps ${riderKeepText(p)}`
+      );
+    }
     const level = profitLockLevelInr(position.entryPrice, position.peakPrice, p) ?? p.profitLockInr;
     const best = Math.max(level, position.peakPrice - position.entryPrice);
     if (level === 0) {

@@ -97,8 +97,15 @@ export type RiderParams = {
   checkMinute: number;
   /** The strike whose ask is nearest this (₹) is bought. */
   targetPremium: number;
-  /** Stop on the option price, % below the buy price; it never ratchets. */
+  /** Stop on the option price, % below the buy price; only the profit lock below raises it. */
   stopLossPct: number;
+  /**
+   * ₹ per unit: once the option has been this far above the buy price, the stop-loss order rises
+   * to keep `lockKeepFraction` of the best gain. 0 turns the lock off.
+   */
+  lockFromInr: number;
+  /** Share of the best gain the rider's profit lock keeps (0.6 keeps 60%). */
+  lockKeepFraction: number;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
@@ -376,6 +383,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     checkMinute: 10 * 60,
     targetPremium: 200,
     stopLossPct: 20,
+    // 50-session replay (2026-12-01, rider on): +₹82,348 against +₹80,995 with no lock, 29 green
+    // and 16 red days against 25 and 20. Locks from +₹30 sold the all-day runs early (−₹18,000 to
+    // −₹33,000).
+    lockFromInr: 50,
+    lockKeepFraction: 0.6,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,

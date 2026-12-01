@@ -609,14 +609,34 @@ export function checkPositionExit(
 }
 
 /**
+ * A VWAP rider trade's profit lock: once its best price is `rider.lockFromInr` above the buy
+ * price, the price that keeps `rider.lockKeepFraction` of the best gain; null before that.
+ */
+export function riderLockPrice(
+  position: Pick<OpenPosition, 'entryPrice' | 'peakPrice'>,
+  params: StrategyParams,
+): number | null {
+  const { lockFromInr, lockKeepFraction } = params.rider;
+  const gain = position.peakPrice - position.entryPrice;
+  if (lockFromInr <= 0 || gain + ROUNDING_SLACK < lockFromInr) {
+    return null;
+  }
+  return position.entryPrice + gain * lockKeepFraction;
+}
+
+/**
  * The option price that triggers the trade's stop-loss order: the planned stop until the option
  * has been `profitLockInr` above its buy price, then the profit lock (with the defaults: the buy
  * price, then ₹5 higher for every further ₹5 gain). It only ever moves up. A VWAP rider trade
- * keeps its fixed stop: the ₹ profit lock would sell the rallies it is there to ride.
+ * keeps its wide stop until it is `rider.lockFromInr` up, then keeps a share of its best gain:
+ * the bot's ₹5 steps would sell the rallies it is there to ride.
  */
 export function stopTriggerPrice(position: OpenPosition, params: StrategyParams): number {
   if (isRiderTrade(position)) {
-    return position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
+    const fixed =
+      position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
+    const lock = riderLockPrice(position, params);
+    return lock === null ? fixed : Math.max(fixed, lock);
   }
   const planned = position.premiumStop ?? position.entryPrice * (1 - params.stopLossPct / 100);
   const level =

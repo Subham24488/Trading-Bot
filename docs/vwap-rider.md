@@ -13,8 +13,13 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   sits exactly on VWAP or the data is missing.
 - **Contract:** the ask nearest ₹200 that passes the price, spread, open-interest and IV checks
   (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
-- **Exits, first of:** the option 20% under the buy price (a fixed stop-loss order; it never
-  ratchets); the future closing on the wrong side of VWAP at :00 or :30 (`vwap-cross`); 15:10.
+- **Exits, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
+  then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
+  the order is checked every 15 seconds); the future closing on the wrong side of VWAP at :00 or
+  :30 (`vwap-cross`); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
+  `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on): +₹82,348 with the lock
+  against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost
+  ₹18,000–33,000 by selling the all-day runs early.
 - **Beside the bot:** one open trade at a time, as always. Rider trades do not count toward the
   bot's trade or loss limits or its day net; the 10-minute cooldown applies after any exit.
 - **Records:** `setup: 'vwap-rider'` on the BUY and position snapshots, so a restart keeps the

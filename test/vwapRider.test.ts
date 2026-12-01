@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  riderLockPrice,
   riderTradesToday,
   stopTriggerPrice,
   summarizeDay,
@@ -180,7 +181,7 @@ describe('rider trades beside the bot', () => {
     expect(riderTradesToday(rows, ist('2026-10-22', '10:00'))).toBe(0);
   });
 
-  it('keeps a rider trade’s stop fixed while the bot’s rises with the profit lock', () => {
+  it('keeps a rider trade’s stop fixed until it is ₹50 up, then keeps 60% of its best gain', () => {
     const position: OpenPosition = {
       symbol: 'NIFTY26OCT24900CE',
       index: 'NIFTY',
@@ -199,8 +200,23 @@ describe('rider trades beside the bot', () => {
       premiumStop: 160,
       setup: 'vwap-rider',
     };
-    expect(stopTriggerPrice(position, on)).toBe(160);
-    expect(stopTriggerPrice({ ...position, setup: 'bot' }, on)).toBeGreaterThan(200);
+    // ₹45 up: under the ₹50 start, so the 20% stop stays while the bot's lock has risen.
+    expect(stopTriggerPrice({ ...position, peakPrice: 245 }, on)).toBe(160);
+    expect(stopTriggerPrice({ ...position, peakPrice: 245, setup: 'bot' }, on)).toBeGreaterThan(
+      200,
+    );
+    // ₹60 up: keeps 60% of the ₹60 gain, below the bot's ₹5 steps (buy + ₹50).
+    expect(stopTriggerPrice(position, on)).toBeCloseTo(236, 6);
+    expect(stopTriggerPrice({ ...position, setup: 'bot' }, on)).toBe(250);
+  });
+
+  it('starts the rider’s profit lock at ₹50 up, and not at all when switched off', () => {
+    const trade = { entryPrice: 200, peakPrice: 200 };
+    expect(riderLockPrice({ ...trade, peakPrice: 249.95 }, on)).toBeNull();
+    expect(riderLockPrice({ ...trade, peakPrice: 250 }, on)).toBeCloseTo(230, 6);
+    expect(riderLockPrice({ ...trade, peakPrice: 300 }, on)).toBeCloseTo(260, 6);
+    const noLock: StrategyParams = { ...on, rider: { ...on.rider, lockFromInr: 0 } };
+    expect(riderLockPrice({ ...trade, peakPrice: 300 }, noLock)).toBeNull();
   });
 });
 
