@@ -13,7 +13,14 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   sits exactly on VWAP or the data is missing.
 - **Contract:** the ask nearest ₹200 that passes the price, spread, open-interest and IV checks
   (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
-- **Exits, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
+- **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an
+  emergency stop-loss order 45% under the buy price (`rider.emergencyStopPct`) can sell it; the
+  20% stop, the profit lock and the VWAP check wait. When the hold ends, the stop looks only at
+  prices from then on, so a dip inside the hold does not sell it later. `minHoldMinutes: 0` turns
+  it off. 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 without; all of
+  it from 4 Dec, when the RBI decision took the call 41% down at 10:05 and back by 10:09. A
+  5-minute hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired.
+- **Exits after the hold, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
   the order is checked every 15 seconds); the future closing on the wrong side of VWAP at :00 or
   :30 (`vwap-cross`); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;

@@ -17,6 +17,7 @@ import {
 import { pctChange, type CandlePatternName, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
+import { inRiderMinHold, riderEmergencyStop, riderHoldEndsAt } from './vwapRider.js';
 
 /** Plain-English rationale stored in the `rationale` column; technical detail lives in the snapshot. */
 export const RATIONALE_MAX_CHARS = 1200;
@@ -380,6 +381,19 @@ function riderLockPlanText(params: StrategyParams): string {
     : 'No profit lock: the trade is meant to ride the whole move.';
 }
 
+/** The rider's minimum hold as planned at BUY: "for the first 15 minutes … After that, "; empty when off. */
+function riderHoldPlanText(boughtAt: Date, fillPrice: number, params: StrategyParams): string {
+  const endsAt = riderHoldEndsAt(boughtAt, params);
+  if (endsAt === null) {
+    return '';
+  }
+  return (
+    `for the first ${params.rider.minHoldMinutes} minutes (until ${formatIstTime(endsAt)}) it is only sold if the price ` +
+    `falls to ${formatInr(riderEmergencyStop(fillPrice, params))} (−${params.rider.emergencyStopPct}%), so a sharp early ` +
+    'swing does not shake it out. After that, '
+  );
+}
+
 /** VWAP rider BUY (vwapRider.ts): no votes or chart plan, and a late profit lock. */
 export function describeRiderBuy(input: {
   now: Date;
@@ -395,7 +409,8 @@ export function describeRiderBuy(input: {
       `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
       `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
-      `Plan: sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +
+      `Plan: ${riderHoldPlanText(input.now, fillPrice, params)}` +
+      `sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +
       `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
       `and sell by ${formatClockTime(params.rider.squareOffMinute)} at the latest. ` +
       riderLockPlanText(params),
@@ -409,10 +424,14 @@ export function describeRiderHold(input: {
   netPnlInr: number | null;
   reading: Pick<IndexReading, 'futuresPrice' | 'vwap'> | null;
   params: StrategyParams;
+  /** The review time: inside the minimum hold only the emergency stop is described as live. */
+  now?: Date;
 }): string {
   const { position, params } = input;
   const contract = describeContract(position);
   const stopPrice = stopTriggerPrice(position, params);
+  const holdEndsAt = riderHoldEndsAt(position.enteredAt, params);
+  const inHold = input.now !== undefined && inRiderMinHold(position, input.now, params);
   const above = position.side === 'CE';
   const locked = riderLockPrice(position, params) !== null;
   const lockText = locked
@@ -420,8 +439,13 @@ export function describeRiderHold(input: {
     : params.rider.lockFromInr > 0
       ? ` (it moves up to keep ${riderKeepText(params)} once the option reaches ${formatInr(position.entryPrice + params.rider.lockFromInr)})`
       : '';
+  const holdText =
+    inHold && holdEndsAt !== null
+      ? `until ${formatIstTime(holdEndsAt)} only the emergency stop at ` +
+        `${formatInr(riderEmergencyStop(position.entryPrice, params))} (−${params.rider.emergencyStopPct}%) can sell it; after that `
+      : '';
   const exits =
-    `the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; it also sells if futures close ` +
+    `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; it also sells if futures close ` +
     `${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
     `and by ${formatClockTime(params.rider.squareOffMinute)} at the latest`;
   const pnlPct = pctChange(position.entryPrice, input.price);
@@ -663,7 +687,14 @@ export function describeExit(input: {
         (input.netPnlInr === null
           ? ')'
           : `, about ${formatSignedInr(input.netPnlInr)} after estimated charges on 1 lot)`);
-  const reason = EXIT_TEXT[input.reason](input.params, position);
+  const reason =
+    input.reason === 'stop-loss' &&
+    isRiderTrade(position) &&
+    inRiderMinHold(position, input.now, input.params)
+      ? `the option fell to the emergency stop at ${formatInr(riderEmergencyStop(position.entryPrice, input.params))} ` +
+        `(−${input.params.rider.emergencyStopPct}%), the only exit in the first ${input.params.rider.minHoldMinutes} minutes, ` +
+        'so the stop-loss order sold it at the next price'
+      : EXIT_TEXT[input.reason](input.params, position);
   const pricing = input.pricedAtSquareOff
     ? ` It is recorded at its ${formatClockTime(input.params.squareOffMinute)} price on the day it was bought, when it should have been sold.`
     : '';

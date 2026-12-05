@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  checkStopOrder,
   riderLockPrice,
   riderTradesToday,
   stopTriggerPrice,
@@ -12,7 +13,9 @@ import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js
 import {
   checkRiderExit,
   decideRiderEntry,
+  inRiderMinHold,
   nearestToTargetPremium,
+  riderEmergencyStop,
   riderPremiumStop,
   riderSwitch,
   type RiderReading,
@@ -217,6 +220,85 @@ describe('rider trades beside the bot', () => {
     expect(riderLockPrice({ ...trade, peakPrice: 300 }, on)).toBeCloseTo(260, 6);
     const noLock: StrategyParams = { ...on, rider: { ...on.rider, lockFromInr: 0 } };
     expect(riderLockPrice({ ...trade, peakPrice: 300 }, noLock)).toBeNull();
+  });
+});
+
+describe('rider minimum hold (15 minutes, −45% emergency stop)', () => {
+  const trade: OpenPosition = {
+    symbol: 'NIFTY26OCT24900CE',
+    index: 'NIFTY',
+    side: 'CE',
+    strike: 24_900,
+    expiry: '2026-10-27',
+    token: 1,
+    entryPrice: 200,
+    enteredAt: ist(DAY, '10:00'),
+    peakPrice: 200,
+    troughPrice: 200,
+    lotSize: 65,
+    entryDelta: 0.5,
+    entrySpot: 25_000,
+    stopSpot: null,
+    premiumStop: 160,
+    setup: 'vwap-rider',
+  };
+  const noHold: StrategyParams = { ...on, rider: { ...on.rider, minHoldMinutes: 0 } };
+  const bar = (hhmm: string, low: number) => ({
+    t: ist(DAY, hhmm).toISOString(),
+    o: 200,
+    h: 200,
+    l: low,
+    c: low,
+    v: 1_000,
+  });
+  const stopAt = (hhmm: string, bars: ReturnType<typeof bar>[], lastPrice: number) =>
+    checkStopOrder(
+      { now: ist(DAY, hhmm), position: trade, bars, lastPrice, bid: lastPrice, reprice: false },
+      on,
+    );
+
+  it('sets the emergency stop 45% under the buy price, rounded down to a tick', () => {
+    expect(riderEmergencyStop(200, on)).toBe(110);
+    expect(riderEmergencyStop(201.55, on)).toBe(110.85);
+  });
+
+  it('lasts 15 minutes from the buy, and not at all when switched off', () => {
+    const lastSecond = new Date(ist(DAY, '10:15').getTime() - 1_000);
+    expect(inRiderMinHold(trade, lastSecond, on)).toBe(true);
+    expect(inRiderMinHold(trade, ist(DAY, '10:15'), on)).toBe(false);
+    expect(inRiderMinHold(trade, ist(DAY, '10:05'), noHold)).toBe(false);
+  });
+
+  it('uses only the emergency stop during the hold, then the 20% stop', () => {
+    expect(stopTriggerPrice(trade, on, ist(DAY, '10:05'))).toBe(110);
+    expect(stopTriggerPrice(trade, on, ist(DAY, '10:15'))).toBe(160);
+    expect(stopTriggerPrice(trade, noHold, ist(DAY, '10:05'))).toBe(160);
+    // A bot trade has no hold.
+    expect(stopTriggerPrice({ ...trade, setup: 'bot' }, on, ist(DAY, '10:05'))).toBe(160);
+  });
+
+  it('rides a dip past the 20% stop in the hold, but sells at the emergency stop', () => {
+    expect(stopAt('10:05', [bar('10:04', 130)], 131)).toEqual({ action: 'HOLD' });
+    expect(stopAt('10:05', [bar('10:04', 109)], 109).action).toBe('SOLD');
+  });
+
+  it('judges the trade from the end of the hold: a dip inside it does not sell it later', () => {
+    // The 10:14 candle fell under the 20% stop during the hold; by 10:16 the option is back up.
+    expect(stopAt('10:16', [bar('10:14', 130), bar('10:15', 170)], 172)).toEqual({
+      action: 'HOLD',
+    });
+    // A candle after the hold that trades under the 20% stop sells it.
+    expect(stopAt('10:16', [bar('10:14', 170), bar('10:15', 158)], 158).action).toBe('SOLD');
+  });
+
+  it('waits for the hold to end before the VWAP check', () => {
+    const late = { side: 'CE' as const, enteredAt: ist(DAY, '10:20') };
+    const under = reading({ futuresPrice: 24_990 });
+    const exit = (hhmm: string, params: StrategyParams) =>
+      checkRiderExit({ now: ist(DAY, hhmm), position: late, reading: under }, params);
+    expect(exit('10:30', on)).toEqual({ action: 'HOLD' });
+    expect(exit('11:00', on)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+    expect(exit('10:30', noHold)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
   });
 });
 

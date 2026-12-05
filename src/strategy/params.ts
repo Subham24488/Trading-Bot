@@ -106,6 +106,14 @@ export type RiderParams = {
   lockFromInr: number;
   /** Share of the best gain the rider's profit lock keeps (0.6 keeps 60%). */
   lockKeepFraction: number;
+  /**
+   * Minutes after the buy when only the emergency stop below can sell a rider trade: no
+   * `stopLossPct` stop, profit lock or VWAP exit, so a sharp early swing does not shake it out.
+   * 0 turns the hold off.
+   */
+  minHoldMinutes: number;
+  /** The emergency stop during the minimum hold, % below the buy price. */
+  emergencyStopPct: number;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
@@ -388,6 +396,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // −₹33,000).
     lockFromInr: 50,
     lockKeepFraction: 0.6,
+    // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
+    // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. A 5-minute
+    // hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired (a −35% one did).
+    minHoldMinutes: 15,
+    emergencyStopPct: 45,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,

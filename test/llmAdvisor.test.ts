@@ -1468,6 +1468,9 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(buy?.rationale).toContain(
         'Once it is ₹50 above the buy price, the stop-loss order moves up to keep 60% of its best gain',
       );
+      expect(buy?.rationale).toContain(
+        'for the first 15 minutes (until 10:15 AM) it is only sold if the price falls to',
+      );
       expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
       expect(completeJson).not.toHaveBeenCalled();
     } finally {
@@ -1517,14 +1520,14 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, entry, at } = await riderBuy();
-      // +₹40: short of the ₹50 that starts the rider's profit lock.
+      // +₹40: short of the ₹50 that starts the rider's profit lock (after the 15-minute hold).
       at(entry + 40);
-      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      vi.setSystemTime(ist('2026-10-21', '10:20'));
       await advisor.runDecisionCycle();
       // Just under the stop, within the stop-loss order's ₹5 limit (a gap further down would wait
       // unfilled to be re-priced, as for the bot's own trades).
       at(entry * 0.79);
-      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      vi.setSystemTime(ist('2026-10-21', '10:25'));
       await advisor.runDecisionCycle();
       expect(rows().at(-1)).toMatchObject({
         action: 'EXIT',
@@ -1540,7 +1543,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     try {
       const { advisor, entry, at } = await riderBuy();
       at(entry + 60);
-      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      vi.setSystemTime(ist('2026-10-21', '10:20'));
       await advisor.runDecisionCycle();
       const hold = rows().at(-1);
       expect(hold?.action).toBe('HOLD');
@@ -1550,7 +1553,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(hold?.rationale).toContain('the profit lock, keeping 60% of its best gain');
       // Back to ₹2 under the lock (within the stop-loss order's ₹5 limit): sold as a profit lock.
       at(lock - 2);
-      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      vi.setSystemTime(ist('2026-10-21', '10:25'));
       await advisor.runDecisionCycle();
       const exit = rows().at(-1);
       expect(exit).toMatchObject({
@@ -1560,6 +1563,48 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(Number(exit?.sellPrice)).toBeGreaterThan(entry);
       expect(exit?.rationale).toContain('slipped back to its profit lock');
       expect(exit?.rationale).toContain('keeps 60% of its best gain');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds a rider trade through a sharp dip in its first 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, entry, at } = await riderBuy();
+      // −30%: past the 20% stop, short of the −45% emergency stop.
+      at(entry * 0.7);
+      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      await advisor.runDecisionCycle();
+      const hold = rows().at(-1);
+      expect(hold).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
+      expect(hold?.rationale).toContain('until 10:15 AM only the emergency stop at');
+      // Back up after the hold: still held, the dip inside the hold does not sell it.
+      at(entry + 10);
+      vi.setSystemTime(ist('2026-10-21', '10:20'));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)?.action).toBe('HOLD');
+      expect(rows().at(-1)?.rationale).not.toContain('emergency stop');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sells at the −45% emergency stop inside the hold, as a stop-loss', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at } = await riderBuy();
+      const emergency = Math.floor((entry * 0.55) / 0.05 + 1e-9) * 0.05;
+      at(emergency - 2);
+      vi.setSystemTime(ist('2026-10-21', '10:05'));
+      await advisor.runDecisionCycle();
+      const exit = rows().at(-1);
+      expect(exit).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'stop-loss' } },
+      });
+      expect(exit?.rationale).toContain('the option fell to the emergency stop at');
+      expect(exit?.rationale).toContain('the only exit in the first 15 minutes');
     } finally {
       vi.useRealTimers();
     }

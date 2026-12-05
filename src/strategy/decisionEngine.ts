@@ -6,6 +6,7 @@ import { pctChange, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading, SignalName } from './signals.js';
 import type { ChartRead } from './chart.js';
+import { inRiderMinHold, riderEmergencyStop, riderHoldEndsAt } from './vwapRider.js';
 
 export const GATE_IDS = [
   'entry-window',
@@ -629,10 +630,18 @@ export function riderLockPrice(
  * has been `profitLockInr` above its buy price, then the profit lock (with the defaults: the buy
  * price, then ₹5 higher for every further ₹5 gain). It only ever moves up. A VWAP rider trade
  * keeps its wide stop until it is `rider.lockFromInr` up, then keeps a share of its best gain:
- * the bot's ₹5 steps would sell the rallies it is there to ride.
+ * the bot's ₹5 steps would sell the rallies it is there to ride. Given `now`, a rider trade
+ * inside its minimum hold has only its emergency stop.
  */
-export function stopTriggerPrice(position: OpenPosition, params: StrategyParams): number {
+export function stopTriggerPrice(
+  position: OpenPosition,
+  params: StrategyParams,
+  now?: Date,
+): number {
   if (isRiderTrade(position)) {
+    if (now && inRiderMinHold(position, now, params)) {
+      return riderEmergencyStop(position.entryPrice, params);
+    }
     const fixed =
       position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
     const lock = riderLockPrice(position, params);
@@ -657,6 +666,9 @@ export function stopTriggerPrice(position: OpenPosition, params: StrategyParams)
  * the last traded price when only the quote shows it. A sell gets the bid, so the gap between
  * the last trade and the bid comes off. A price under the limit leaves the order unfilled; once
  * it has waited `stopRepriceSeconds` (`reprice`), it is sold at the bid.
+ *
+ * A rider trade's minimum hold: until it ends only the emergency stop applies; after it, candles
+ * that began before the minute it ended are ignored, so a dip inside the hold cannot sell it later.
  */
 export function checkStopOrder(
   input: {
@@ -678,8 +690,15 @@ export function checkStopOrder(
   if (clock.minute >= params.squareOffMinute) {
     return { action: 'EXIT', reason: 'square-off' };
   }
-  const trigger = stopTriggerPrice(position, params);
-  const crossed = input.bars.find((bar) => bar.l <= trigger + ROUNDING_SLACK);
+  const trigger = stopTriggerPrice(position, params, now);
+  const holdEndsAt = isRiderTrade(position) ? riderHoldEndsAt(position.enteredAt, params) : null;
+  const bars =
+    holdEndsAt === null || inRiderMinHold(position, now, params)
+      ? input.bars
+      : input.bars.filter(
+          (bar) => Date.parse(bar.t) >= Math.floor(holdEndsAt.getTime() / 60_000) * 60_000,
+        );
+  const crossed = bars.find((bar) => bar.l <= trigger + ROUNDING_SLACK);
   const quoteCrossed = lastPrice !== null && lastPrice <= trigger + ROUNDING_SLACK;
   if (!crossed && !quoteCrossed) {
     return { action: 'HOLD' };

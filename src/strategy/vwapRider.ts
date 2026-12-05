@@ -8,9 +8,10 @@ import type { IndexReading } from './signals.js';
 /**
  * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
- * strike nearest `rider.targetPremium`. It is sold at the first of: the option `stopLossPct`
- * under its buy price (a fixed stop, no ₹ profit lock), the future closing on the wrong side of
- * VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot
+ * strike nearest `rider.targetPremium`. For its first `minHoldMinutes` only an emergency stop
+ * `emergencyStopPct` under the buy price can sell it. After that it is sold at the first of: the
+ * option `stopLossPct` under its buy price (raised by the profit lock once `lockFromInr` up), the
+ * future closing on the wrong side of VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot
  * held a trade in 41 of 82 rallies and kept 15% of their points; with the rider, 50 and 29%.
  */
 
@@ -112,6 +113,28 @@ export function riderPremiumStop(entryPrice: number, params: StrategyParams): nu
   return Number((Math.floor(raw / TICK + 1e-9) * TICK).toFixed(2));
 }
 
+/** The rider's emergency stop during its minimum hold, a tick-rounded `emergencyStopPct` under the buy price. */
+export function riderEmergencyStop(entryPrice: number, params: StrategyParams): number {
+  const raw = entryPrice * (1 - params.rider.emergencyStopPct / 100);
+  return Number((Math.floor(raw / TICK + 1e-9) * TICK).toFixed(2));
+}
+
+/** When a rider trade's minimum hold ends; null when the hold is off. */
+export function riderHoldEndsAt(enteredAt: Date, params: StrategyParams): Date | null {
+  const minutes = params.rider.minHoldMinutes;
+  return minutes > 0 ? new Date(enteredAt.getTime() + minutes * 60_000) : null;
+}
+
+/** True while a rider trade is inside its minimum hold, when only the emergency stop can sell it. */
+export function inRiderMinHold(
+  position: { enteredAt: Date },
+  now: Date,
+  params: StrategyParams,
+): boolean {
+  const endsAt = riderHoldEndsAt(position.enteredAt, params);
+  return endsAt !== null && now.getTime() < endsAt.getTime();
+}
+
 /** The contract whose ask is nearest `targetPremium`; ties go to the cheaper one. */
 export function nearestToTargetPremium<T extends { ask: number | null }>(
   contracts: readonly T[],
@@ -133,9 +156,10 @@ export function nearestToTargetPremium<T extends { ask: number | null }>(
 }
 
 /**
- * Open rider trade, checked in order: stale position, square-off, then (at a half-hour mark
- * after the buy) the future closing on the wrong side of VWAP. The stop on the option price is
- * the stop-loss order (`riderPremiumStop`), not here.
+ * Open rider trade, checked in order: stale position, square-off, the minimum hold (nothing else
+ * is checked until it ends), then (at a half-hour mark after the buy) the future closing on the
+ * wrong side of VWAP. The stop on the option price is the stop-loss order (`riderPremiumStop`,
+ * `riderEmergencyStop` during the hold), not here.
  */
 export function checkRiderExit(
   input: {
@@ -153,6 +177,9 @@ export function checkRiderExit(
   }
   if (clock.minute >= rider.squareOffMinute) {
     return { action: 'EXIT', reason: 'square-off' };
+  }
+  if (inRiderMinHold(input.position, input.now, params)) {
+    return { action: 'HOLD' };
   }
   const atMark =
     rider.exitCheckMinutes.includes(clock.minute % 60) && clock.minute > entered.minute;

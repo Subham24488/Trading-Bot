@@ -136,6 +136,7 @@ import {
 import {
   checkRiderExit,
   decideRiderEntry,
+  inRiderMinHold,
   riderPremiumStop,
   riderSwitch,
 } from '../strategy/vwapRider.js';
@@ -1345,7 +1346,7 @@ export class LlmTradeAdvisorService {
     }
     const netPnlInr = this.netPnlInr(position, price);
     const rationale = isRiderTrade(position)
-      ? describeRiderHold({ position, price, netPnlInr, reading, params: this.params })
+      ? describeRiderHold({ position, price, netPnlInr, reading, params: this.params, now })
       : describeHold({ position, price, netPnlInr, reading, params: this.params });
     const stored = await this.persist({
       asOf: now,
@@ -1514,7 +1515,8 @@ export class LlmTradeAdvisorService {
     if (check.action === 'SOLD') {
       // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's.
       const locked = isRiderTrade(position)
-        ? riderLockPrice(position, this.params) !== null
+        ? !inRiderMinHold(position, now, this.params) &&
+          riderLockPrice(position, this.params) !== null
         : this.params.profitStepInr > 0 &&
           profitLockLevelInr(position.entryPrice, position.peakPrice, this.params) !== null;
       return this.storeExit({
