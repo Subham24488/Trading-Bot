@@ -337,10 +337,10 @@ describe('VWAP rider contracts (rankBy premium)', () => {
   const wide = () =>
     [24_700, 24_800, 24_850, 24_900, 25_000, 25_100, 25_300].map((strike) => callQuote(strike));
 
-  it('ranks by the ask nearest ₹200, beyond the bot’s strike band and delta range', () => {
+  it('ranks by the ask nearest the rider’s target price, beyond the bot’s strike band and delta range', () => {
     const { candidates } = byPremium(wide());
     const asks = candidates.map((item) => item.ask);
-    const gaps = asks.map((ask) => Math.abs(ask - 200));
+    const gaps = asks.map((ask) => Math.abs(ask - DEFAULT_STRATEGY.rider.targetPremium));
     expect(gaps).toEqual([...gaps].sort((left, right) => left - right));
     // 24,700 is 6 strikes in the money, outside the bot's ±2 band, and still a candidate.
     expect(candidates.map((item) => item.strike)).toContain(24_700);

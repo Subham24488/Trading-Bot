@@ -149,15 +149,17 @@ describe('rider stop and contract', () => {
     expect(riderPremiumStop(201.55, on)).toBe(161.2);
   });
 
-  it('picks the ask nearest ₹200, the cheaper one on a tie, and skips missing prices', () => {
+  it('picks the ask nearest ₹300, the cheaper one on a tie, and skips missing prices', () => {
+    expect(on.rider.targetPremium).toBe(300);
     const pick = (asks: Array<number | null>) =>
       nearestToTargetPremium(
         asks.map((ask, i) => ({ symbol: `S${i}`, ask })),
         on,
       )?.symbol ?? null;
-    expect(pick([150, 188, 230])).toBe('S1');
-    expect(pick([190, 210])).toBe('S0');
-    expect(pick([null, 0, 260])).toBe('S2');
+    // Under ₹300 when nothing dearer is near: ₹288 beats ₹330.
+    expect(pick([200, 288, 330])).toBe('S1');
+    expect(pick([290, 310])).toBe('S0');
+    expect(pick([null, 0, 360])).toBe('S2');
     expect(pick([null])).toBeNull();
   });
 });
@@ -288,11 +290,12 @@ describe('rider confidence tiers', () => {
     expect(reasons(1, 1, 2, noGap)).toEqual([]);
   });
 
-  it('buys 2 lots on a strong day and 1 otherwise', () => {
-    expect(riderLots(true, on)).toBe(2);
+  it('keeps 1 lot on a strong day for now, and buys more only when strongDayLots is raised', () => {
+    expect(riderLots(true, on)).toBe(1);
     expect(riderLots(false, on)).toBe(1);
-    const oneLot: StrategyParams = { ...on, rider: { ...on.rider, strongDayLots: 1 } };
-    expect(riderLots(true, oneLot)).toBe(1);
+    const twoLots: StrategyParams = { ...on, rider: { ...on.rider, strongDayLots: 2 } };
+    expect(riderLots(true, twoLots)).toBe(2);
+    expect(riderLots(false, twoLots)).toBe(1);
   });
 
   it('does not sell a strong-day trade on the VWAP check, but still squares it off', () => {

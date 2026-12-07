@@ -404,7 +404,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   rider: {
     enabled: false,
     checkMinute: 10 * 60,
-    targetPremium: 200,
+    // 55-session replay (2026-12-07, rider on, with 2 lots on strong days): nearest ₹300 made
+    // +₹216,285 against +₹190,642 at ₹200; 20% stop hits 1 against 3; worst day −₹8,321 against
+    // −₹5,507. A strict "₹300 or more" lost ₹14,126: on 3 winning days no ₹300+ option passed
+    // the checks. Earlier: ₹250 beat ₹200, ₹150 lost.
+    targetPremium: 300,
     stopLossPct: 20,
     // 50-session replay (2026-12-01, rider on): +₹82,348 against +₹80,995 with no lock, 29 green
     // and 16 red days against 25 and 20. Locks from +₹30 sold the all-day runs early (−₹18,000 to
@@ -420,11 +424,12 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // against −₹5,203; 14 of 15 strong-day trades won. Each part alone: strong days +₹9,598,
     // the skip +₹5,493. On 60 days, VIX up 2%+ by 9:50 came before a trend day 11 times in 20.
     strongDayVixRisePct: 2,
-    // 55-session replay (2026-12-07, rider on): 2 lots on strong days (VIX up 2%+ or a 0.5%+ gap)
-    // made +₹190,642 against +₹104,848 at 1 lot; 18 of the 19 two-lot trades won. Worst day and
-    // drawdown −₹5,507 against −₹2,829 / −₹3,704. In 5 years of NIFTY data, 0.5%+ gaps held 85%.
+    // In 5 years of NIFTY data, 0.5%+ gaps held 85% of the time; in the 55-session replay
+    // (2026-12-07) all 4 extra strong-day rider trades it adds won.
     strongDayGapPct: 0.5,
-    strongDayLots: 2,
+    // Kept at 1 lot for now (2026-12-07). With nearest ₹300, 2 lots on strong days made +₹216,285
+    // against +₹116,733 at 1 lot, but worst day −₹8,321 against −₹4,236.
+    strongDayLots: 1,
     skipWhenSignalsAgainst: true,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
