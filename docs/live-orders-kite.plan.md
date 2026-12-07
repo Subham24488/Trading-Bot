@@ -1,6 +1,66 @@
 # Plan: real orders on Zerodha (Kite) for the rider and the bot
 
-> **Status: plan only, not built yet (2026-12-07).** Nothing in the code, `.env` or database has changed. Building starts only when asked to implement.
+> **Status (2026-12-07):**
+> - **Part A (siren): built.** See [src/services/siren.ts](../src/services/siren.ts).
+> - **Part B (real orders): plan only, not built yet.** Nothing for real orders has changed in the code, `.env` or database.
+
+## Part A: loud siren on every BUY and EXIT (user, 7 Dec)
+
+**What you hear**
+- **BUY:** a rising siren (low to high pitch), played **3 times**.
+- **EXIT:** a falling siren (high to low pitch), played **3 times**.
+- Each siren lasts about 1.5 s with a short gap between plays, so about 5 s in all.
+
+**When**
+- Every BUY and EXIT made by the running decision loop, rider or bot, paper now and real later.
+- HOLD and SKIP stay silent.
+- Backtests and replays are always silent: the simulator is never given a siren.
+
+**Volume (user, 7 Dec):** plays at the Mac's current volume. The bot doesn't read or change any volume settings, so the siren starts straight away. The sound itself is made at full strength, but if the Mac is muted you won't hear it.
+
+**Never in the way**
+- The siren runs in the background: trading never waits for it, and a sound error is only logged.
+- A BUY and an EXIT close together play one after the other, never on top of each other.
+- Turn it off with `SIREN_ENABLED=false` in `.env` (default `true`).
+
+**How**
+- **No sound files:** the two sirens are made in code (a tone sweeping between about 600 Hz and 1,500 Hz) and written once to the system temp folder as WAV files.
+- **Playing uses macOS's built-in `afplay`** (checked: it is at `/usr/bin/afplay`), called 3 times in a row.
+
+**Files**
+- **New `src/services/siren.ts`:**
+  - `buildSirenWav('rising' | 'falling')`, which makes the sound;
+  - `SirenPlayer.play('BUY' | 'EXIT')`: a queue, then `afplay` 3 times; errors become a warning.
+- **[src/llm/LlmTradeAdvisorService.ts](../src/llm/LlmTradeAdvisorService.ts):**
+  - new optional `siren` option;
+  - `this.siren?.play('BUY')` right after the BUY row is stored in `storeBuy`;
+  - `this.siren?.play('EXIT')` right after the EXIT row is stored in `storeExit`.
+  - Nothing else in the flow changes.
+- **[src/server.ts](../src/server.ts):**
+  - give the live `llmAdvisor` a `SirenPlayer` when `SIREN_ENABLED` is not `false`; the `SimulationService` advisor gets none;
+  - new admin route `POST /api/v1/llm/siren/test` with body `{ "kind": "BUY" | "EXIT" }`, to hear it.
+- **[src/config.ts](../src/config.ts) and [.env.example](../.env.example):** `SIREN_ENABLED`.
+
+**Tests (plain names)**
+- **test/siren.test.ts:**
+  - the sound is a valid WAV of about 1.5 s;
+  - the BUY siren rises and the EXIT siren falls;
+  - a play runs `afplay` exactly 3 times and never touches the volume;
+  - if one play fails, the rest still run and the trade carries on;
+  - two plays back to back don't overlap;
+  - with no `afplay` (not a Mac) it only logs a warning.
+- **test/llmAdvisor.test.ts:**
+  - a BUY sounds 'BUY' once and an EXIT sounds 'EXIT' once;
+  - HOLD and SKIP are silent;
+  - an advisor without a siren (as in replays) is silent.
+
+**P&L:** unchanged. It is sound only, and replays never get a siren, so they must still give +₹116,733.
+
+**Limits**
+- The Mac must be awake. While the screen is locked it still plays; while the Mac is asleep it doesn't.
+- If the bot later moves to a cloud server (for the static IP), the siren would play there, not near you. It would then need a browser-tab or phone alert instead.
+
+## Part B: real orders
 
 ## Context
 
@@ -213,3 +273,6 @@ Live loop start: the bot checks the Kite login (profile), reads cash and connect
    - a second scratch replay with the live stop rule: sell at the bid as soon as the stop is crossed, without the 5-second wait the paper model has when the price gaps past the limit. It shows the expected live difference.
 3. **Live mode with both switches false** for one session: the start-up log shows the login, cash and price-stream checks, and all rows stay paper.
 4. **First real rider day.** Kite's order book should show exactly 2 orders: a BUY around 10:00 and the final SELL. The database BUY/EXIT prices must match Kite's fills.
+5. **Siren:**
+   - `POST /api/v1/llm/siren/test` with `{"kind":"BUY"}`, then `{"kind":"EXIT"}`. You should hear a rising siren 3 times, then a falling siren 3 times, at the Mac's current volume.
+   - Next paper session: the siren sounds at the 10:00 rider BUY and at its EXIT, and never on HOLD or SKIP.

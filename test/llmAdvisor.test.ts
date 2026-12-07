@@ -427,7 +427,12 @@ const BOUGHT = 'NIFTY26OCT25100CE';
  * `setOptionPriceFactor` scales every option quote; `setBoughtPrice` scales them so the bought
  * call last traded at that price. The AI model (`completeJson`) must never be asked.
  */
-async function optionsAdvisorScenario(options: { params?: StrategyParams } = {}) {
+async function optionsAdvisorScenario(
+  options: {
+    params?: StrategyParams;
+    siren?: { play: (kind: 'BUY' | 'EXIT') => Promise<number> };
+  } = {},
+) {
   const { LlmTradeAdvisorService } = await import('../src/llm/LlmTradeAdvisorService.js');
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const futuresBars = uptrendFuturesBars({
@@ -536,6 +541,7 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
     } as never,
     logger,
     ...(options.params ? { params: options.params } : {}),
+    ...(options.siren ? { siren: options.siren } : {}),
   });
   return {
     advisor,
@@ -818,6 +824,52 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('sounds the siren once on the BUY and once on the EXIT, never on HOLD or SKIP', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const siren = { play: vi.fn().mockResolvedValue(3) };
+      const { advisor, setBoughtPrice, setOptionPriceFactor } = await optionsAdvisorScenario({
+        siren,
+      });
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      expect(storedRows()[0]).toMatchObject({ action: 'BUY' });
+      expect(siren.play.mock.calls).toEqual([['BUY']]);
+
+      setOptionPriceFactor(1.08);
+      vi.setSystemTime(ist('2026-10-21', '10:35'));
+      await advisor.runDecisionCycle();
+      expect(storedRows()[1]).toMatchObject({ action: 'HOLD' });
+      expect(siren.play).toHaveBeenCalledTimes(1);
+
+      setBoughtPrice(Number(storedRows()[0]?.buyPrice) - 12);
+      vi.setSystemTime(ist('2026-10-21', '10:40'));
+      await advisor.runDecisionCycle();
+      expect(storedRows()[2]).toMatchObject({ action: 'EXIT' });
+      expect(siren.play.mock.calls).toEqual([['BUY'], ['EXIT']]);
+
+      // Flat inside the cooldown: a SKIP, and no siren.
+      vi.setSystemTime(ist('2026-10-21', '10:45'));
+      await advisor.runDecisionCycle();
+      expect(storedRows()[3]).toMatchObject({ action: 'SKIP' });
+      expect(siren.play).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps replays silent: the simulator never gets a siren', async () => {
+    const source = await readFile(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../src/simulation/SimulationService.ts',
+      ),
+      'utf8',
+    );
+    expect(source).not.toMatch(/siren/i);
   });
 
   it('triggers the stop-loss order on a trade at the stop and sells at the bid', async () => {

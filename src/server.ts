@@ -14,6 +14,7 @@ import { RiskGate } from './risk/RiskGate.js';
 import { AuditService } from './services/AuditService.js';
 import { MarketDataSessionService } from './services/MarketDataSessionService.js';
 import { SessionControl } from './services/SessionControl.js';
+import { SirenPlayer, SIREN_PLAYS } from './services/siren.js';
 import { TradingControl } from './services/TradingControl.js';
 import { TradingService } from './services/TradingService.js';
 import { GroqClient } from './llm/groqClient.js';
@@ -71,12 +72,15 @@ const llmClient = config.llmProvider === 'GQ' ? new GroqClient() : new HuggingFa
 const newsService = new NewsService();
 /** The live loop and a simulated replay never run at the same time. */
 const decisionRunLock = new DecisionRunLock();
+/** Loud siren on every live BUY and EXIT; the simulator below is never given one. */
+const siren = config.siren.enabled ? new SirenPlayer({ logger: application.log }) : null;
 const llmAdvisor = new LlmTradeAdvisorService({
   llm: llmClient,
   news: newsService,
   kite: broker,
   logger: application.log,
   runLock: decisionRunLock,
+  ...(siren ? { siren } : {}),
 });
 const simulator = new SimulationService({
   llm: llmClient,
@@ -568,6 +572,41 @@ application.get(
   async (request) => {
     await requireAdmin(request);
     return llmAdvisor.getDecisionLoopStatus();
+  },
+);
+
+application.post(
+  '/api/v1/llm/siren/test',
+  {
+    schema: {
+      tags: ['llm'],
+      summary: `Play the BUY siren (rising) or the EXIT siren (falling) ${SIREN_PLAYS} times on this Mac, at its current volume`,
+      security: [{ adminToken: [] }],
+      body: {
+        type: 'object',
+        required: ['kind'],
+        properties: { kind: { type: 'string', enum: ['BUY', 'EXIT'] } },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string' },
+            played: { type: 'integer', description: `Plays heard, out of ${SIREN_PLAYS}.` },
+          },
+        },
+      },
+    },
+  },
+  async (request) => {
+    await requireAdmin(request);
+    if (!siren) {
+      throw Object.assign(new Error('The siren is off (SIREN_ENABLED=false).'), {
+        statusCode: 400,
+      });
+    }
+    const { kind } = request.body as { kind: 'BUY' | 'EXIT' };
+    return { kind, played: await siren.play(kind) };
   },
 );
 

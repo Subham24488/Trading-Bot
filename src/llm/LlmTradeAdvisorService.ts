@@ -84,6 +84,7 @@ import type { NewsService } from '../news/NewsService.js';
 import type { UniverseBook } from '../universe/types.js';
 import type { MarketQuote } from '../broker/KiteBroker.js';
 import { LiveMarketFeed, type MarketView } from '../services/LiveMarketFeed.js';
+import type { SirenPlayer } from '../services/siren.js';
 import {
   formatIstWallClock,
   istClock,
@@ -176,6 +177,8 @@ export type LlmTradeAdvisorOptions = {
   runLock?: DecisionRunLock;
   /** Strategy settings; defaults to `strategyParams` from the environment. */
   params?: StrategyParams;
+  /** Sounds on every stored BUY and EXIT (live loop only; replays are not given one). */
+  siren?: Pick<SirenPlayer, 'play'>;
 };
 
 /** The stop-loss order is checked this often between cycles. */
@@ -279,6 +282,7 @@ export class LlmTradeAdvisorService {
   private readonly runLock: DecisionRunLock | undefined;
   private readonly feed: LiveMarketFeed;
   private readonly params: StrategyParams;
+  private readonly siren: LlmTradeAdvisorOptions['siren'];
   private running = false;
   private loopGeneration = 0;
   private cycleTimer: NodeJS.Timeout | undefined;
@@ -318,6 +322,7 @@ export class LlmTradeAdvisorService {
       logger: options.logger,
     });
     this.params = options.params ?? this.paramsFromEnvironment();
+    this.siren = options.siren;
   }
 
   /** `strategyParams` from the environment, with the VWAP rider on only where RIDER_* allow it. */
@@ -1832,6 +1837,8 @@ export class LlmTradeAdvisorService {
     });
     this.lastQuotedPriceBySymbol[candidate.symbol] = candidate.ltp;
     this.applyDecisionState('BUY', candidate.symbol, candidate.token);
+    // In the background: trading never waits for the sound.
+    void this.siren?.play('BUY');
     this.logDecision('BUY', input.now, {
       symbol: candidate.symbol,
       tuuid: position.tuuid,
@@ -2025,6 +2032,7 @@ export class LlmTradeAdvisorService {
       setup: position.setup ?? 'bot',
     });
     this.applyDecisionState('EXIT', position.symbol, position.token);
+    void this.siren?.play('EXIT');
     this.logDecision('EXIT', input.now, {
       symbol: position.symbol,
       tuuid: position.tuuid,

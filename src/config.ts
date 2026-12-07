@@ -49,6 +49,8 @@ const environmentSchema = z
     // RIDER_LIVE='true'.
     RIDER_ENABLED: z.enum(['true', 'false']).default('false'),
     RIDER_LIVE: z.enum(['true', 'false']).default('false'),
+    // Loud siren on every BUY and EXIT of the live decision loop (src/services/siren.ts).
+    SIREN_ENABLED: z.enum(['true', 'false']).default('true'),
   })
   .superRefine((environment, context) => {
     if (
@@ -145,5 +147,8 @@ export const config = {
   rider: {
     enabled: parsedEnvironment.RIDER_ENABLED === 'true',
     live: parsedEnvironment.RIDER_LIVE === 'true',
+  },
+  siren: {
+    enabled: parsedEnvironment.SIREN_ENABLED === 'true',
   },
 } as const;
