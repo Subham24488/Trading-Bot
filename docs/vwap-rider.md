@@ -11,6 +11,16 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   bot's own entry check runs as usual.
 - **Side:** calls when the NIFTY future is above today's VWAP, puts when below; no trade when it
   sits exactly on VWAP or the data is missing.
+- **Signals against:** no rider trade when the 8 market signals point against that side (a
+  negative score for calls, positive for puts; `rider.skipWhenSignalsAgainst`). The bot's own
+  entry check runs instead.
+- **Strong day:** India VIX up 2% or more since yesterday's close at the check
+  (`rider.strongDayVixRisePct`) with the signals not against the side. A strong-day trade is not
+  sold on the VWAP check; the hold, the stops, the profit lock and 15:10 still apply. The flag is
+  stored on the BUY (`riderStrongDay`), so a restart keeps it. `strongDayVixRisePct: 0` turns it
+  off. 56-session replay (2026-12-07, rider on), both rules: +₹104,848 against +₹89,757,
+  drawdown −₹3,704 against −₹5,203; 14 of 15 strong-day trades won. On 60 days, VIX up 2% or
+  more by 9:50 came before a trend day 11 times in 20 (28% of all days were trend days).
 - **Contract:** the ask nearest ₹200 that passes the price, spread, open-interest and IV checks
   (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
 - **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an
@@ -23,7 +33,7 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Exits after the hold, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
   the order is checked every 15 seconds); the future closing on the wrong side of VWAP at :00 or
-  :30 (`vwap-cross`); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
+  :30 (`vwap-cross`, not on a strong day); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
   `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on): +₹82,348 with the lock
   against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost
   ₹18,000–33,000 by selling the all-day runs early.

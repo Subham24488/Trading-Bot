@@ -137,6 +137,7 @@ import {
   checkRiderExit,
   decideRiderEntry,
   inRiderMinHold,
+  isRiderStrongDay,
   riderPremiumStop,
   riderSwitch,
 } from '../strategy/vwapRider.js';
@@ -1231,7 +1232,19 @@ export class LlmTradeAdvisorService {
       );
       return null;
     }
-    return this.storeBuy({ view, readings, now, reading, candidates, setup: 'vwap-rider' });
+    const riderStrongDay = isRiderStrongDay(
+      { vixPct: view.backdrop.vixPct, side: decision.side, score: reading.score },
+      this.params,
+    );
+    return this.storeBuy({
+      view,
+      readings,
+      now,
+      reading,
+      candidates,
+      setup: 'vwap-rider',
+      riderStrongDay,
+    });
   }
 
   /** Today's trend days by index, read back with today's rows on the first call of a day. */
@@ -1592,6 +1605,7 @@ export class LlmTradeAdvisorService {
       premiumStop: latest?.premiumStop ?? buySnapshot?.entry?.plan?.premiumStop ?? null,
       // A VWAP rider trade keeps its own exits after a restart.
       setup: buySnapshot?.entry?.setup ?? bought?.setup ?? 'bot',
+      ...(buySnapshot?.entry?.riderStrongDay ? { riderStrongDay: true } : {}),
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
@@ -1658,6 +1672,8 @@ export class LlmTradeAdvisorService {
     candidates: ContractCandidate[];
     /** The rules buying it; the bot's own unless the VWAP rider says otherwise. */
     setup?: TradeSetup;
+    /** VWAP rider only: bought on a strong day, so it is not sold on the VWAP check. */
+    riderStrongDay?: boolean;
   }): Promise<number> {
     if (this.position) {
       throw new Error(
@@ -1693,6 +1709,7 @@ export class LlmTradeAdvisorService {
       stopSpot: rider ? null : (candidate.plan?.stopSpot ?? null),
       premiumStop: riderStop ?? candidate.plan?.premiumStop ?? null,
       setup,
+      ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
       // The stop-loss order is placed the moment the buy fills.
       stopCheckedFrom: input.now,
       stopTriggeredAt: null,
@@ -1713,6 +1730,8 @@ export class LlmTradeAdvisorService {
             candidate,
             fillPrice,
             premiumStop: riderStop,
+            strongDay: input.riderStrongDay === true,
+            vixPct: input.view.backdrop.vixPct,
             params: this.params,
           })
         : describeBuy({
@@ -1764,6 +1783,7 @@ export class LlmTradeAdvisorService {
             })),
             ...(plan ? { plan } : {}),
             setup,
+            ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: candidate.feeInr, lotSize: candidate.lotSize },
@@ -1788,7 +1808,9 @@ export class LlmTradeAdvisorService {
       fillPrice,
       pickedBy,
       setup,
-      ...(riderStop !== null ? { premiumStop: riderStop } : {}),
+      ...(riderStop !== null
+        ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true }
+        : {}),
       score: input.reading.score,
       ...(plan
         ? {
@@ -2103,6 +2125,7 @@ export class LlmTradeAdvisorService {
       premiumStop: position.premiumStop,
       profitLockPrice: this.profitLockPrice(position),
       setup: position.setup ?? 'bot',
+      ...(position.riderStrongDay !== undefined ? { riderStrongDay: position.riderStrongDay } : {}),
     };
   }
 

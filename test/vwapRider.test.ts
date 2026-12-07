@@ -14,6 +14,7 @@ import {
   checkRiderExit,
   decideRiderEntry,
   inRiderMinHold,
+  isRiderStrongDay,
   nearestToTargetPremium,
   riderEmergencyStop,
   riderPremiumStop,
@@ -29,7 +30,14 @@ const on: StrategyParams = {
 const DAY = '2026-10-21';
 
 function reading(overrides: Partial<RiderReading> = {}): RiderReading {
-  return { index: 'NIFTY', futuresPrice: 25_050, vwap: 25_000, coreDataOk: true, ...overrides };
+  return {
+    index: 'NIFTY',
+    futuresPrice: 25_050,
+    vwap: 25_000,
+    coreDataOk: true,
+    score: 2,
+    ...overrides,
+  };
 }
 
 function entryAt(hhmm: string, overrides: Partial<Parameters<typeof decideRiderEntry>[0]> = {}) {
@@ -54,7 +62,9 @@ describe('decideRiderEntry', () => {
   });
 
   it('buys a put when the future is below VWAP', () => {
-    expect(entryAt('10:00', { readings: [reading({ futuresPrice: 24_950 })] })).toMatchObject({
+    expect(
+      entryAt('10:00', { readings: [reading({ futuresPrice: 24_950, score: -2 })] }),
+    ).toMatchObject({
       action: 'BUY',
       side: 'PE',
     });
@@ -220,6 +230,57 @@ describe('rider trades beside the bot', () => {
     expect(riderLockPrice({ ...trade, peakPrice: 300 }, on)).toBeCloseTo(260, 6);
     const noLock: StrategyParams = { ...on, rider: { ...on.rider, lockFromInr: 0 } };
     expect(riderLockPrice({ ...trade, peakPrice: 300 }, noLock)).toBeNull();
+  });
+});
+
+describe('rider confidence tiers', () => {
+  it('skips when the 8 market signals point against the side, unless switched off', () => {
+    expect(entryAt('10:00', { readings: [reading({ score: -1 })] })).toEqual({
+      action: 'SKIP',
+      reason: 'signals-against',
+    });
+    // A put needs the signals not to point up.
+    expect(entryAt('10:00', { readings: [reading({ futuresPrice: 24_950, score: 1 })] })).toEqual({
+      action: 'SKIP',
+      reason: 'signals-against',
+    });
+    // Signals level with the side are not against it.
+    expect(entryAt('10:00', { readings: [reading({ score: 0 })] }).action).toBe('BUY');
+    const noSkip: StrategyParams = { ...on, rider: { ...on.rider, skipWhenSignalsAgainst: false } };
+    expect(
+      decideRiderEntry(
+        {
+          now: ist(DAY, '10:00'),
+          readings: [reading({ score: -1 })],
+          flat: true,
+          riderTradesToday: 0,
+        },
+        noSkip,
+      ).action,
+    ).toBe('BUY');
+  });
+
+  it('calls a strong day when VIX is up 2% or more and the signals are not against the side', () => {
+    const strong = (vixPct: number | null, score: number, params = on) =>
+      isRiderStrongDay({ vixPct, side: 'CE', score }, params);
+    expect(strong(2, 0)).toBe(true);
+    expect(strong(3.5, 4)).toBe(true);
+    expect(strong(1.9, 4)).toBe(false);
+    expect(strong(3, -1)).toBe(false);
+    expect(strong(null, 4)).toBe(false);
+    expect(isRiderStrongDay({ vixPct: 3, side: 'PE', score: -2 }, on)).toBe(true);
+    const off: StrategyParams = { ...on, rider: { ...on.rider, strongDayVixRisePct: 0 } };
+    expect(strong(5, 4, off)).toBe(false);
+  });
+
+  it('does not sell a strong-day trade on the VWAP check, but still squares it off', () => {
+    const strongCall = { side: 'CE' as const, enteredAt: ist(DAY, '10:00'), riderStrongDay: true };
+    const under = reading({ futuresPrice: 24_990 });
+    const exit = (hhmm: string) =>
+      checkRiderExit({ now: ist(DAY, hhmm), position: strongCall, reading: under }, on);
+    expect(exit('10:30')).toEqual({ action: 'HOLD' });
+    expect(exit('12:00')).toEqual({ action: 'HOLD' });
+    expect(exit('15:10')).toEqual({ action: 'EXIT', reason: 'square-off' });
   });
 });
 

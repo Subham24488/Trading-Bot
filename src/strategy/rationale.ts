@@ -401,17 +401,34 @@ export function describeRiderBuy(input: {
   fillPrice: number;
   premiumStop: number;
   params: StrategyParams;
+  /** Strong day (`isRiderStrongDay`): no VWAP exit. */
+  strongDay?: boolean;
+  /** India VIX change since yesterday's close, for the strong-day line. */
+  vixPct?: number | null;
 }): string {
   const { candidate, fillPrice, params } = input;
   const above = candidate.side === 'CE';
+  const strong = input.strongDay === true;
+  const vixRise =
+    input.vixPct === null || input.vixPct === undefined
+      ? `${params.rider.strongDayVixRisePct}% or more`
+      : `${input.vixPct.toFixed(1)}%`;
+  const strongText = strong
+    ? `Strong day: the fear index (India VIX) is up ${vixRise} since yesterday and the market ` +
+      "signals do not point against the trade, so it is not sold on the day's average price checks. "
+    : '';
+  const vwapPlan = strong
+    ? ''
+    : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, `;
   return finish(
     `Bought 1 lot (${candidate.lotSize} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
       `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
       `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
+      strongText +
       `Plan: ${riderHoldPlanText(input.now, fillPrice, params)}` +
       `sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +
-      `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
+      vwapPlan +
       `and sell by ${formatClockTime(params.rider.squareOffMinute)} at the latest. ` +
       riderLockPlanText(params),
   );
@@ -433,6 +450,7 @@ export function describeRiderHold(input: {
   const holdEndsAt = riderHoldEndsAt(position.enteredAt, params);
   const inHold = input.now !== undefined && inRiderMinHold(position, input.now, params);
   const above = position.side === 'CE';
+  const strong = position.riderStrongDay === true;
   const locked = riderLockPrice(position, params) !== null;
   const lockText = locked
     ? ` (the profit lock, keeping ${riderKeepText(params)} of ${formatInr(position.peakPrice - position.entryPrice)})`
@@ -444,10 +462,12 @@ export function describeRiderHold(input: {
       ? `until ${formatIstTime(holdEndsAt)} only the emergency stop at ` +
         `${formatInr(riderEmergencyStop(position.entryPrice, params))} (−${params.rider.emergencyStopPct}%) can sell it; after that `
       : '';
-  const exits =
-    `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; it also sells if futures close ` +
-    `${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, ` +
-    `and by ${formatClockTime(params.rider.squareOffMinute)} at the latest`;
+  const squareOff = formatClockTime(params.rider.squareOffMinute);
+  const vwapText = strong
+    ? `on this strong day it is not sold on the day's average price checks, and it sells by ${squareOff} at the latest`
+    : `it also sells if futures close ${above ? 'below' : 'above'} the day's average price ` +
+      `${riderMarksText(params)}, and by ${squareOff} at the latest`;
+  const exits = `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; ${vwapText}`;
   const pnlPct = pctChange(position.entryPrice, input.price);
   if (input.price === null || pnlPct === null) {
     return finish(
@@ -465,7 +485,9 @@ export function describeRiderHold(input: {
       ? ''
       : (above ? futuresPrice > vwap : futuresPrice < vwap)
         ? ` Futures are still ${above ? 'above' : 'below'} the day's average price, so the move is on.`
-        : ` Futures are ${above ? 'below' : 'above'} the day's average price for now; the next check decides.`;
+        : strong
+          ? ` Futures are ${above ? 'below' : 'above'} the day's average price for now, which does not sell it on a strong day.`
+          : ` Futures are ${above ? 'below' : 'above'} the day's average price for now; the next check decides.`;
   return finish(
     `Holding ${contract} to ride the day's move. Bought at ${formatInr(position.entryPrice)}, ` +
       `now ${formatInr(input.price)} (${formatPct(pnlPct)}${money}).${onSide} Exits: ${exits}.`,

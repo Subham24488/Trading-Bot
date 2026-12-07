@@ -113,6 +113,8 @@ export type OpenPosition = {
   premiumStop: number | null;
   /** The rules that bought it and so sell it; absent means the bot's own (`'bot'`). */
   setup?: TradeSetup;
+  /** VWAP rider trade bought on a strong day (`isRiderStrongDay`): no VWAP exit. */
+  riderStrongDay?: boolean;
 };
 
 export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {

@@ -137,6 +137,8 @@ export const decisionSnapshotSchema = z.object({
       plan: entryPlanSchema.optional(),
       /** The rules that bought it; absent on the bot's own rows from before the VWAP rider. */
       setup: z.enum(TRADE_SETUPS).optional(),
+      /** VWAP rider BUY on a strong day (VIX up, signals not against): no VWAP exit. */
+      riderStrongDay: z.boolean().optional(),
     })
     .optional(),
   position: z
@@ -163,6 +165,8 @@ export const decisionSnapshotSchema = z.object({
       profitLockPrice: nullableNumber.optional(),
       /** The rules that bought it and sell it; absent means the bot's own. */
       setup: z.enum(TRADE_SETUPS).optional(),
+      /** VWAP rider trade bought on a strong day: no VWAP exit. */
+      riderStrongDay: z.boolean().optional(),
     })
     .optional(),
   exit: z

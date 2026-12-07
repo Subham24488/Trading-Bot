@@ -470,6 +470,8 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
   let niftySpot = 25_000;
   // Futures minus today's average price: positive is above VWAP.
   let futuresOverVwap = 5;
+  // India VIX change since yesterday's close, %: +1 is a normal day for the VWAP rider.
+  let vixPct = 1;
   const getQuotes = vi.fn(async (keys: string[]) => {
     const quotes: Record<string, object> = {};
     for (const key of keys) {
@@ -501,6 +503,8 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
           ask: price + 0.1,
           oi: WALL_KEYS.has(key) ? 6_000_000 : 2_000_000,
         };
+      } else if (key === 'NSE:INDIA VIX') {
+        quotes[key] = { ...base, lastPrice: 100 * (1 + vixPct / 100), prevClose: 100 };
       } else if (key.startsWith('NSE:')) {
         quotes[key] = { ...base, lastPrice: 101, prevClose: 100 };
       }
@@ -550,6 +554,9 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
     },
     setFuturesOverVwap: (points: number) => {
       futuresOverVwap = points;
+    },
+    setVixPct: (pct: number) => {
+      vixPct = pct;
     },
   };
 }
@@ -1416,9 +1423,12 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
   });
 
   /** Starts the loop at 10:00 with the rider on; its first row is the rider's BUY. */
-  async function riderBuy() {
+  async function riderBuy(options: { vixPct?: number } = {}) {
     vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
     const scenario = await optionsAdvisorScenario({ params: riderOn });
+    if (options.vixPct !== undefined) {
+      scenario.setVixPct(options.vixPct);
+    }
     await scenario.advisor.startDecisionLoop(['NIFTY']);
     scenario.advisor.stop();
     const buy = rows()[0];
@@ -1450,7 +1460,11 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(buy?.symbol).toMatch(/CE$/);
       expect(buy?.tuuid).toMatch(UUID);
       const snapshot = buy!.marketSnapshot;
-      expect(snapshot.entry).toMatchObject({ setup: 'vwap-rider', chosen: buy?.symbol });
+      expect(snapshot.entry).toMatchObject({
+        setup: 'vwap-rider',
+        chosen: buy?.symbol,
+        riderStrongDay: false,
+      });
       const gaps = snapshot.entry!.candidates.map((item) => Math.abs(item.ask - 200));
       expect(Math.abs(entry - 200)).toBe(Math.min(...gaps));
       // No chart plan or ₹ profit lock: a fixed stop 20% under the buy, on the tick.
@@ -1610,6 +1624,34 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
+  it('on a strong day (VIX up 3%) does not sell the rider trade on the VWAP check', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, setFuturesOverVwap } = await riderBuy({ vixPct: 3 });
+      expect(buy).toMatchObject({ action: 'BUY' });
+      expect(buy?.marketSnapshot.entry).toMatchObject({ riderStrongDay: true });
+      expect(buy?.marketSnapshot.position).toMatchObject({ riderStrongDay: true });
+      expect(buy?.rationale).toContain('Strong day: the fear index (India VIX) is up 3.0%');
+      expect(buy?.rationale).not.toContain("futures close below the day's average price");
+      // The 10:30 mark with futures under VWAP: a normal rider trade is sold here, this one is held.
+      setFuturesOverVwap(-5);
+      vi.setSystemTime(ist('2026-10-21', '10:30'));
+      await advisor.runDecisionCycle();
+      const hold = rows().at(-1);
+      expect(hold).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
+      expect(hold?.rationale).toContain('which does not sell it on a strong day');
+      expect(hold?.rationale).toContain("on this strong day it is not sold on the day's average price checks");
+      vi.setSystemTime(ist('2026-10-21', '15:10'));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'square-off' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sells a rider trade by 15:10, before the bot’s 15:15 square-off', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -1660,6 +1702,45 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         marketSnapshot: {
           position: { setup: 'vwap-rider', premiumStop: buy?.marketSnapshot.position?.premiumStop },
         },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a strong-day rider trade off the VWAP exit after a restart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { buy, entry } = await riderBuy({ vixPct: 3 });
+      findFirst
+        .mockResolvedValueOnce({
+          symbol: buy?.symbol,
+          action: 'BUY',
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          decidedAt: ist('2026-10-21', '10:00'),
+          currentPrice: entry,
+          tuuid: buy?.tuuid,
+        })
+        .mockResolvedValueOnce({
+          asOf: ist('2026-10-21', '10:00'),
+          decidedAt: ist('2026-10-21', '10:00'),
+          buyPrice: entry,
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          tuuid: buy?.tuuid,
+        });
+      // Restarted at the 10:30 mark on a normal-VIX reading, futures under VWAP.
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const second = await optionsAdvisorScenario({ params: riderOn });
+      second.setOptionPriceFactor((entry - 0.1) / second.optionPrice(buy?.symbol as string));
+      second.setFuturesOverVwap(-5);
+      await second.advisor.startDecisionLoop(['NIFTY']);
+      second.advisor.stop();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'HOLD',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { position: { setup: 'vwap-rider', riderStrongDay: true } },
       });
     } finally {
       vi.useRealTimers();

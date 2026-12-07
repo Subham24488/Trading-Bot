@@ -114,6 +114,14 @@ export type RiderParams = {
   minHoldMinutes: number;
   /** The emergency stop during the minimum hold, % below the buy price. */
   emergencyStopPct: number;
+  /**
+   * Strong day: India VIX up this % or more since yesterday's close at the rider's check, with
+   * the 8 market signals not pointing against the side. A strong-day rider trade is not sold on
+   * the VWAP check; the stops, the profit lock and the square-off still apply. 0 turns it off.
+   */
+  strongDayVixRisePct: number;
+  /** No rider trade when the 8 market signals point against the side the future picks. */
+  skipWhenSignalsAgainst: boolean;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
@@ -401,6 +409,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired (a −35% one did).
     minHoldMinutes: 15,
     emergencyStopPct: 45,
+    // 56-session replay (2026-12-07, rider on): +₹104,848 against +₹89,757, drawdown −₹3,704
+    // against −₹5,203; 14 of 15 strong-day trades won. Each part alone: strong days +₹9,598,
+    // the skip +₹5,493. On 60 days, VIX up 2%+ by 9:50 came before a trend day 11 times in 20.
+    strongDayVixRisePct: 2,
+    skipWhenSignalsAgainst: true,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,

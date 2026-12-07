@@ -16,7 +16,10 @@ import type { IndexReading } from './signals.js';
  */
 
 /** What the rider reads from an index: its futures price against today's futures VWAP. */
-export type RiderReading = Pick<IndexReading, 'index' | 'futuresPrice' | 'vwap' | 'coreDataOk'>;
+export type RiderReading = Pick<
+  IndexReading,
+  'index' | 'futuresPrice' | 'vwap' | 'coreDataOk' | 'score'
+>;
 
 export type RiderSkipReason =
   | 'rider-off'
@@ -24,7 +27,8 @@ export type RiderSkipReason =
   | 'position-open'
   | 'rider-trade-done'
   | 'data-missing'
-  | 'at-vwap';
+  | 'at-vwap'
+  | 'signals-against';
 
 export type RiderEntryDecision =
   | { action: 'BUY'; index: IndexOptionName; side: OptionSide; reading: RiderReading }
@@ -64,9 +68,32 @@ export function vwapSide(reading: RiderReading): OptionSide | null {
   return futuresPrice > vwap ? 'CE' : futuresPrice < vwap ? 'PE' : null;
 }
 
+/** True when the 8 market signals point against `side` (a negative score for calls). */
+export function signalsAgainst(reading: Pick<RiderReading, 'score'>, side: OptionSide): boolean {
+  return side === 'CE' ? reading.score < 0 : reading.score > 0;
+}
+
+/**
+ * Strong day for a rider buy: India VIX up `strongDayVixRisePct` or more since yesterday's close
+ * and the 8 market signals not against the side. A strong-day trade is not sold on the VWAP check.
+ */
+export function isRiderStrongDay(
+  input: { vixPct: number | null; side: OptionSide; score: number },
+  params: StrategyParams,
+): boolean {
+  const rise = params.rider.strongDayVixRisePct;
+  return (
+    rise > 0 &&
+    input.vixPct !== null &&
+    input.vixPct >= rise &&
+    !signalsAgainst({ score: input.score }, input.side)
+  );
+}
+
 /**
  * Flat book at the rider's check time: BUY the first index (in the order given) whose future is
- * clearly on one side of VWAP; otherwise SKIP with the reason.
+ * clearly on one side of VWAP and, with `skipWhenSignalsAgainst`, whose 8 market signals do not
+ * point against that side; otherwise SKIP with the reason.
  */
 export function decideRiderEntry(
   input: {
@@ -98,13 +125,19 @@ export function decideRiderEntry(
   if (usable.length === 0) {
     return { action: 'SKIP', reason: 'data-missing' };
   }
+  let against = false;
   for (const reading of usable) {
     const side = vwapSide(reading);
-    if (side) {
-      return { action: 'BUY', index: reading.index, side, reading };
+    if (!side) {
+      continue;
     }
+    if (rider.skipWhenSignalsAgainst && signalsAgainst(reading, side)) {
+      against = true;
+      continue;
+    }
+    return { action: 'BUY', index: reading.index, side, reading };
   }
-  return { action: 'SKIP', reason: 'at-vwap' };
+  return { action: 'SKIP', reason: against ? 'signals-against' : 'at-vwap' };
 }
 
 /** The rider's stop on the option price, a tick-rounded `stopLossPct` under the buy price. */
@@ -158,13 +191,13 @@ export function nearestToTargetPremium<T extends { ask: number | null }>(
 /**
  * Open rider trade, checked in order: stale position, square-off, the minimum hold (nothing else
  * is checked until it ends), then (at a half-hour mark after the buy) the future closing on the
- * wrong side of VWAP. The stop on the option price is the stop-loss order (`riderPremiumStop`,
- * `riderEmergencyStop` during the hold), not here.
+ * wrong side of VWAP, except for a strong-day trade. The stop on the option price is the
+ * stop-loss order (`riderPremiumStop`, `riderEmergencyStop` during the hold), not here.
  */
 export function checkRiderExit(
   input: {
     now: Date;
-    position: { side: OptionSide; enteredAt: Date };
+    position: { side: OptionSide; enteredAt: Date; riderStrongDay?: boolean };
     reading: RiderReading | null;
   },
   params: StrategyParams,
@@ -178,7 +211,7 @@ export function checkRiderExit(
   if (clock.minute >= rider.squareOffMinute) {
     return { action: 'EXIT', reason: 'square-off' };
   }
-  if (inRiderMinHold(input.position, input.now, params)) {
+  if (inRiderMinHold(input.position, input.now, params) || input.position.riderStrongDay) {
     return { action: 'HOLD' };
   }
   const atMark =
