@@ -15,8 +15,14 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   negative score for calls, positive for puts; `rider.skipWhenSignalsAgainst`). The bot's own
   entry check runs instead.
 - **Strong day:** India VIX up 2% or more since yesterday's close at the check
-  (`rider.strongDayVixRisePct`) with the signals not against the side. A strong-day trade is not
-  sold on the VWAP check; the hold, the stops, the profit lock and 15:10 still apply. The flag is
+  (`rider.strongDayVixRisePct`), or NIFTY opened 0.5% or more away from yesterday's close either
+  way (`rider.strongDayGapPct`), with the signals not against the side. A strong-day trade is
+  bought with 2 lots (`rider.strongDayLots`; P&L, charges and the stored `lotSize` count all 130
+  units) and is not sold on the VWAP check; the hold, the stops, the profit lock and 15:10 still
+  apply. `strongDayGapPct: 0` drops the gap part; `strongDayLots: 1` keeps 1 lot. 55-session
+  replay (2026-12-07, rider on): +₹190,642 with 2 lots against +₹104,848 with 1; 18 of the 19
+  two-lot trades won; worst day and drawdown −₹5,507 against −₹2,829 / −₹3,704. A 2-lot buy of a
+  ₹200 option needs about ₹26,000. The flag is
   stored on the BUY (`riderStrongDay`), so a restart keeps it. `strongDayVixRisePct: 0` turns it
   off. 56-session replay (2026-12-07, rider on), both rules: +₹104,848 against +₹89,757,
   drawdown −₹3,704 against −₹5,203; 14 of 15 strong-day trades won. On 60 days, VIX up 2% or

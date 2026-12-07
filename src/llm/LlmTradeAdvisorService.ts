@@ -137,9 +137,11 @@ import {
   checkRiderExit,
   decideRiderEntry,
   inRiderMinHold,
-  isRiderStrongDay,
+  riderLots,
   riderPremiumStop,
+  riderStrongDayReasons,
   riderSwitch,
+  type RiderStrongDayReason,
 } from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
 import type { TrendDay } from '../strategy/trendDay.js';
@@ -1232,10 +1234,16 @@ export class LlmTradeAdvisorService {
       );
       return null;
     }
-    const riderStrongDay = isRiderStrongDay(
-      { vixPct: view.backdrop.vixPct, side: decision.side, score: reading.score },
+    const strongDayReasons = riderStrongDayReasons(
+      {
+        vixPct: view.backdrop.vixPct,
+        gapPct: view.backdrop.gapPct,
+        side: decision.side,
+        score: reading.score,
+      },
       this.params,
     );
+    const riderStrongDay = strongDayReasons.length > 0;
     return this.storeBuy({
       view,
       readings,
@@ -1244,6 +1252,7 @@ export class LlmTradeAdvisorService {
       candidates,
       setup: 'vwap-rider',
       riderStrongDay,
+      strongDayReasons,
     });
   }
 
@@ -1585,6 +1594,8 @@ export class LlmTradeAdvisorService {
       return;
     }
     const seenPrices = [entryPrice, ...trade.holdPrices];
+    // A strong-day rider trade was bought with more than 1 lot (its units are in `lotSize`).
+    const boughtLots = buySnapshot?.entry?.lots ?? 1;
     this.position = {
       tuuid: trade.tuuid ?? randomUUID(),
       symbol: trade.symbol,
@@ -1606,6 +1617,7 @@ export class LlmTradeAdvisorService {
       // A VWAP rider trade keeps its own exits after a restart.
       setup: buySnapshot?.entry?.setup ?? bought?.setup ?? 'bot',
       ...(buySnapshot?.entry?.riderStrongDay ? { riderStrongDay: true } : {}),
+      ...(boughtLots > 1 ? { lots: boughtLots } : {}),
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
@@ -1674,6 +1686,8 @@ export class LlmTradeAdvisorService {
     setup?: TradeSetup;
     /** VWAP rider only: bought on a strong day, so it is not sold on the VWAP check. */
     riderStrongDay?: boolean;
+    /** VWAP rider only: why the day is strong, for the BUY rationale. */
+    strongDayReasons?: RiderStrongDayReason[];
   }): Promise<number> {
     if (this.position) {
       throw new Error(
@@ -1690,6 +1704,17 @@ export class LlmTradeAdvisorService {
     const pickedBy = onlyOne ? 'only-candidate' : 'top-ranked';
     const fillPrice = candidate.ask;
     const riderStop = rider ? riderPremiumStop(fillPrice, this.params) : null;
+    // A strong-day rider trade is bought with `rider.strongDayLots` lots; everything else with 1.
+    const lots = rider ? riderLots(input.riderStrongDay === true, this.params) : 1;
+    const quantity = candidate.lotSize * lots;
+    const feeInr =
+      lots === 1
+        ? candidate.feeInr
+        : estimateOptionsRoundTripCost({
+            buyPremium: fillPrice,
+            sellPremium: fillPrice * (1 + this.params.targetNetPnlPct / 100),
+            quantity,
+          }).totalInr;
     const position: OpenTrade = {
       tuuid: randomUUID(),
       symbol: candidate.symbol,
@@ -1702,7 +1727,8 @@ export class LlmTradeAdvisorService {
       enteredAt: input.now,
       peakPrice: fillPrice,
       troughPrice: fillPrice,
-      lotSize: candidate.lotSize,
+      // Units bought: lots × the exchange lot size. P&L and charges use it as the quantity.
+      lotSize: quantity,
       entryDelta: candidate.delta,
       entrySpot: input.view.spots[candidate.index] ?? input.reading.spot ?? null,
       // A rider trade has no chart stop and a fixed stop on the option price.
@@ -1710,6 +1736,7 @@ export class LlmTradeAdvisorService {
       premiumStop: riderStop ?? candidate.plan?.premiumStop ?? null,
       setup,
       ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
+      ...(lots > 1 ? { lots } : {}),
       // The stop-loss order is placed the moment the buy fills.
       stopCheckedFrom: input.now,
       stopTriggeredAt: null,
@@ -1731,7 +1758,10 @@ export class LlmTradeAdvisorService {
             fillPrice,
             premiumStop: riderStop,
             strongDay: input.riderStrongDay === true,
+            strongDayReasons: input.strongDayReasons ?? [],
             vixPct: input.view.backdrop.vixPct,
+            gapPct: input.view.backdrop.gapPct,
+            lots,
             params: this.params,
           })
         : describeBuy({
@@ -1783,10 +1813,10 @@ export class LlmTradeAdvisorService {
             })),
             ...(plan ? { plan } : {}),
             setup,
-            ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
+            ...(rider ? { riderStrongDay: input.riderStrongDay === true, lots } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
-          fees: { totalInr: candidate.feeInr, lotSize: candidate.lotSize },
+          fees: { totalInr: feeInr, lotSize: quantity },
         }),
       },
     });
@@ -1809,7 +1839,7 @@ export class LlmTradeAdvisorService {
       pickedBy,
       setup,
       ...(riderStop !== null
-        ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true }
+        ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true, lots }
         : {}),
       score: input.reading.score,
       ...(plan

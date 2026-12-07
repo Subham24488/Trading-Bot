@@ -17,7 +17,12 @@ import {
 import { pctChange, type CandlePatternName, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
-import { inRiderMinHold, riderEmergencyStop, riderHoldEndsAt } from './vwapRider.js';
+import {
+  inRiderMinHold,
+  riderEmergencyStop,
+  riderHoldEndsAt,
+  type RiderStrongDayReason,
+} from './vwapRider.js';
 
 /** Plain-English rationale stored in the `rationale` column; technical detail lives in the snapshot. */
 export const RATIONALE_MAX_CHARS = 1200;
@@ -381,6 +386,12 @@ function riderLockPlanText(params: StrategyParams): string {
     : 'No profit lock: the trade is meant to ride the whole move.';
 }
 
+/** "1 lot" or "2 lots": the lots a trade was bought with. */
+function lotsText(position: Pick<OpenPosition, 'lots'>): string {
+  const lots = position.lots ?? 1;
+  return `${lots} lot${lots === 1 ? '' : 's'}`;
+}
+
 /** The rider's minimum hold as planned at BUY: "for the first 15 minutes … After that, "; empty when off. */
 function riderHoldPlanText(boughtAt: Date, fillPrice: number, params: StrategyParams): string {
   const endsAt = riderHoldEndsAt(boughtAt, params);
@@ -401,27 +412,47 @@ export function describeRiderBuy(input: {
   fillPrice: number;
   premiumStop: number;
   params: StrategyParams;
-  /** Strong day (`isRiderStrongDay`): no VWAP exit. */
+  /** Strong day (`isRiderStrongDay`): no VWAP exit, `lots` lots. */
   strongDay?: boolean;
+  /** Why it is a strong day; without it a strong day is put down to VIX. */
+  strongDayReasons?: readonly RiderStrongDayReason[];
   /** India VIX change since yesterday's close, for the strong-day line. */
   vixPct?: number | null;
+  /** NIFTY's open against yesterday's close, %, for the strong-day line. */
+  gapPct?: number | null;
+  /** Lots bought (1 unless a strong day buys more). */
+  lots?: number;
 }): string {
   const { candidate, fillPrice, params } = input;
   const above = candidate.side === 'CE';
   const strong = input.strongDay === true;
-  const vixRise =
-    input.vixPct === null || input.vixPct === undefined
-      ? `${params.rider.strongDayVixRisePct}% or more`
-      : `${input.vixPct.toFixed(1)}%`;
+  const lots = input.lots ?? 1;
+  const reasons = input.strongDayReasons?.length ? input.strongDayReasons : ['vix-up'];
+  const why: string[] = [];
+  if (reasons.includes('vix-up')) {
+    const vixRise =
+      input.vixPct === null || input.vixPct === undefined
+        ? `${params.rider.strongDayVixRisePct}% or more`
+        : `${input.vixPct.toFixed(1)}%`;
+    why.push(`the fear index (India VIX) is up ${vixRise} since yesterday`);
+  }
+  if (reasons.includes('big-gap')) {
+    const gap = input.gapPct ?? null;
+    why.push(
+      gap === null
+        ? `NIFTY opened ${params.rider.strongDayGapPct}% or more away from yesterday's close`
+        : `NIFTY opened ${Math.abs(gap).toFixed(1)}% ${gap > 0 ? 'above' : 'below'} yesterday's close`,
+    );
+  }
   const strongText = strong
-    ? `Strong day: the fear index (India VIX) is up ${vixRise} since yesterday and the market ` +
-      "signals do not point against the trade, so it is not sold on the day's average price checks. "
+    ? `Strong day: ${why.join(' and ')}, and the market signals do not point against the trade, so it ` +
+      `${lots > 1 ? `is bought with ${lots} lots and ` : ''}is not sold on the day's average price checks. `
     : '';
   const vwapPlan = strong
     ? ''
     : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, `;
   return finish(
-    `Bought 1 lot (${candidate.lotSize} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
+    `Bought ${lots} lot${lots === 1 ? '' : 's'} (${candidate.lotSize * lots} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
       `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
       `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
@@ -478,7 +509,7 @@ export function describeRiderHold(input: {
   const money =
     input.netPnlInr === null
       ? ''
-      : `, about ${formatSignedInr(input.netPnlInr)} on 1 lot after estimated charges`;
+      : `, about ${formatSignedInr(input.netPnlInr)} on ${lotsText(position)} after estimated charges`;
   const { futuresPrice, vwap } = input.reading ?? { futuresPrice: null, vwap: null };
   const onSide =
     futuresPrice === null || vwap === null
@@ -663,7 +694,7 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
     `at one of the checks ${riderMarksText(p)}, so the day's move this trade was riding had turned`,
 };
 
-/** Planned loss on 1 lot at the premium stop, charges included; null without a planned stop. */
+/** Planned loss on the units bought at the premium stop, charges included; null without a planned stop. */
 function plannedLossInr(position: OpenPosition): number | null {
   if (position.premiumStop === null || position.lotSize === null) {
     return null;
@@ -708,7 +739,7 @@ export function describeExit(input: {
       : `at ${formatInr(input.exitPrice)} (${formatPct(pnlPct)}` +
         (input.netPnlInr === null
           ? ')'
-          : `, about ${formatSignedInr(input.netPnlInr)} after estimated charges on 1 lot)`);
+          : `, about ${formatSignedInr(input.netPnlInr)} after estimated charges on ${lotsText(position)})`);
   const reason =
     input.reason === 'stop-loss' &&
     isRiderTrade(position) &&

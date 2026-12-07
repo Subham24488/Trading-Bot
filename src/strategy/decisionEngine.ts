@@ -97,6 +97,7 @@ export type OpenPosition = {
   enteredAt: Date;
   peakPrice: number;
   troughPrice: number;
+  /** Units bought (lots × the exchange lot size); the quantity for P&L and charges. */
   lotSize: number | null;
   entryDelta: number | null;
   /** Index spot when bought; drives the index-move stop. Null when it was not known. */
@@ -115,6 +116,8 @@ export type OpenPosition = {
   setup?: TradeSetup;
   /** VWAP rider trade bought on a strong day (`isRiderStrongDay`): no VWAP exit. */
   riderStrongDay?: boolean;
+  /** Lots bought; absent means 1 (`lotSize` already holds the units). */
+  lots?: number;
 };
 
 export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {

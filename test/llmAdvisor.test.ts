@@ -472,6 +472,8 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
   let futuresOverVwap = 5;
   // India VIX change since yesterday's close, %: +1 is a normal day for the VWAP rider.
   let vixPct = 1;
+  // NIFTY's open (yesterday's close is 25,000): 25,150 is a 0.6% gap up.
+  let niftyOpen = 25_150;
   const getQuotes = vi.fn(async (keys: string[]) => {
     const quotes: Record<string, object> = {};
     for (const key of keys) {
@@ -485,7 +487,7 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
         ask: null,
       };
       if (key === 'NSE:NIFTY 50') {
-        quotes[key] = { ...base, lastPrice: niftySpot, open: 25_150, prevClose: 25_000 };
+        quotes[key] = { ...base, lastPrice: niftySpot, open: niftyOpen, prevClose: 25_000 };
       } else if (key === 'NFO:NIFTY26OCTFUT') {
         quotes[key] = {
           ...base,
@@ -557,6 +559,9 @@ async function optionsAdvisorScenario(options: { params?: StrategyParams } = {})
     },
     setVixPct: (pct: number) => {
       vixPct = pct;
+    },
+    setNiftyOpen: (open: number) => {
+      niftyOpen = open;
     },
   };
 }
@@ -1422,10 +1427,14 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     findMany.mockReset().mockResolvedValue([]);
   });
 
-  /** Starts the loop at 10:00 with the rider on; its first row is the rider's BUY. */
-  async function riderBuy(options: { vixPct?: number } = {}) {
+  /**
+   * Starts the loop at 10:00 with the rider on; its first row is the rider's BUY. By default a
+   * normal day: VIX +1% and NIFTY opening 0.2% up (under the 0.5% strong-day gap).
+   */
+  async function riderBuy(options: { vixPct?: number; niftyOpen?: number } = {}) {
     vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
     const scenario = await optionsAdvisorScenario({ params: riderOn });
+    scenario.setNiftyOpen(options.niftyOpen ?? 25_050);
     if (options.vixPct !== undefined) {
       scenario.setVixPct(options.vixPct);
     }
@@ -1632,6 +1641,8 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(buy?.marketSnapshot.entry).toMatchObject({ riderStrongDay: true });
       expect(buy?.marketSnapshot.position).toMatchObject({ riderStrongDay: true });
       expect(buy?.rationale).toContain('Strong day: the fear index (India VIX) is up 3.0%');
+      expect(buy?.rationale).toContain('Bought 2 lots (130 units)');
+      expect(buy?.marketSnapshot.entry).toMatchObject({ lots: 2 });
       expect(buy?.rationale).not.toContain("futures close below the day's average price");
       // The 10:30 mark with futures under VWAP: a normal rider trade is sold here, this one is held.
       setFuturesOverVwap(-5);
@@ -1647,6 +1658,30 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         action: 'EXIT',
         marketSnapshot: { exit: { reason: 'square-off' } },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('on a 0.6% gap day buys 2 lots and counts P&L and charges on 130 units', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy } = await riderBuy({ niftyOpen: 25_150 });
+      expect(buy).toMatchObject({ action: 'BUY' });
+      expect(buy?.marketSnapshot.entry).toMatchObject({ riderStrongDay: true, lots: 2 });
+      expect(buy?.marketSnapshot.position).toMatchObject({ lotSize: 130, riderStrongDay: true });
+      expect(buy?.marketSnapshot.fees).toMatchObject({ lotSize: 130 });
+      expect(buy?.rationale).toContain('Bought 2 lots (130 units)');
+      expect(buy?.rationale).toContain("Strong day: NIFTY opened 0.6% above yesterday's close");
+      expect(buy?.rationale).toContain('is bought with 2 lots');
+      vi.setSystemTime(ist('2026-10-21', '15:10'));
+      await advisor.runDecisionCycle();
+      const exit = rows().at(-1);
+      expect(exit).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'square-off' }, fees: { lotSize: 130 } },
+      });
+      expect(exit?.rationale).toContain('after estimated charges on 2 lots');
     } finally {
       vi.useRealTimers();
     }
@@ -1740,7 +1775,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(rows().at(-1)).toMatchObject({
         action: 'HOLD',
         tuuid: buy?.tuuid,
-        marketSnapshot: { position: { setup: 'vwap-rider', riderStrongDay: true } },
+        marketSnapshot: { position: { setup: 'vwap-rider', riderStrongDay: true, lotSize: 130 } },
       });
     } finally {
       vi.useRealTimers();

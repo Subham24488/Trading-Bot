@@ -120,6 +120,13 @@ export type RiderParams = {
    * the VWAP check; the stops, the profit lock and the square-off still apply. 0 turns it off.
    */
   strongDayVixRisePct: number;
+  /**
+   * Strong day also when NIFTY opened at least this % away from yesterday's close (either way),
+   * with the 8 market signals not pointing against the side. 0 turns this part off.
+   */
+  strongDayGapPct: number;
+  /** Lots bought for a strong-day rider trade; 1 keeps the normal size. */
+  strongDayLots: number;
   /** No rider trade when the 8 market signals point against the side the future picks. */
   skipWhenSignalsAgainst: boolean;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
@@ -413,6 +420,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // against −₹5,203; 14 of 15 strong-day trades won. Each part alone: strong days +₹9,598,
     // the skip +₹5,493. On 60 days, VIX up 2%+ by 9:50 came before a trend day 11 times in 20.
     strongDayVixRisePct: 2,
+    // 55-session replay (2026-12-07, rider on): 2 lots on strong days (VIX up 2%+ or a 0.5%+ gap)
+    // made +₹190,642 against +₹104,848 at 1 lot; 18 of the 19 two-lot trades won. Worst day and
+    // drawdown −₹5,507 against −₹2,829 / −₹3,704. In 5 years of NIFTY data, 0.5%+ gaps held 85%.
+    strongDayGapPct: 0.5,
+    strongDayLots: 2,
     skipWhenSignalsAgainst: true,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.

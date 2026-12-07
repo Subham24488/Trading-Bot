@@ -73,21 +73,47 @@ export function signalsAgainst(reading: Pick<RiderReading, 'score'>, side: Optio
   return side === 'CE' ? reading.score < 0 : reading.score > 0;
 }
 
+/** Why a rider buy counts as a strong day. */
+export type RiderStrongDayReason = 'vix-up' | 'big-gap';
+
 /**
- * Strong day for a rider buy: India VIX up `strongDayVixRisePct` or more since yesterday's close
- * and the 8 market signals not against the side. A strong-day trade is not sold on the VWAP check.
+ * Why a rider buy is a strong day, empty when it is not: India VIX up `strongDayVixRisePct` or
+ * more since yesterday's close, and/or NIFTY opened `strongDayGapPct` or more away from yesterday's
+ * close (either way); never when the 8 market signals point against the side.
+ */
+export function riderStrongDayReasons(
+  input: { vixPct: number | null; gapPct?: number | null; side: OptionSide; score: number },
+  params: StrategyParams,
+): RiderStrongDayReason[] {
+  if (signalsAgainst({ score: input.score }, input.side)) {
+    return [];
+  }
+  const { strongDayVixRisePct: rise, strongDayGapPct: gap } = params.rider;
+  const reasons: RiderStrongDayReason[] = [];
+  if (rise > 0 && input.vixPct !== null && input.vixPct >= rise) {
+    reasons.push('vix-up');
+  }
+  const gapPct = input.gapPct ?? null;
+  if (gap > 0 && gapPct !== null && Math.abs(gapPct) >= gap) {
+    reasons.push('big-gap');
+  }
+  return reasons;
+}
+
+/**
+ * Strong day for a rider buy (`riderStrongDayReasons`): it is bought with `strongDayLots` lots
+ * and is not sold on the VWAP check.
  */
 export function isRiderStrongDay(
-  input: { vixPct: number | null; side: OptionSide; score: number },
+  input: { vixPct: number | null; gapPct?: number | null; side: OptionSide; score: number },
   params: StrategyParams,
 ): boolean {
-  const rise = params.rider.strongDayVixRisePct;
-  return (
-    rise > 0 &&
-    input.vixPct !== null &&
-    input.vixPct >= rise &&
-    !signalsAgainst({ score: input.score }, input.side)
-  );
+  return riderStrongDayReasons(input, params).length > 0;
+}
+
+/** Lots for a rider buy: `strongDayLots` on a strong day, otherwise 1. */
+export function riderLots(strongDay: boolean, params: StrategyParams): number {
+  return strongDay ? Math.max(1, Math.round(params.rider.strongDayLots)) : 1;
 }
 
 /**

@@ -16,6 +16,8 @@ import {
   inRiderMinHold,
   isRiderStrongDay,
   nearestToTargetPremium,
+  riderLots,
+  riderStrongDayReasons,
   riderEmergencyStop,
   riderPremiumStop,
   riderSwitch,
@@ -271,6 +273,26 @@ describe('rider confidence tiers', () => {
     expect(isRiderStrongDay({ vixPct: 3, side: 'PE', score: -2 }, on)).toBe(true);
     const off: StrategyParams = { ...on, rider: { ...on.rider, strongDayVixRisePct: 0 } };
     expect(strong(5, 4, off)).toBe(false);
+  });
+
+  it('also calls a strong day on a 0.5% or bigger opening gap either way, never against the signals', () => {
+    const reasons = (vixPct: number, gapPct: number | null, score = 2, params = on) =>
+      riderStrongDayReasons({ vixPct, gapPct, side: 'CE', score }, params);
+    expect(reasons(1, 0.6)).toEqual(['big-gap']);
+    expect(reasons(1, -0.5)).toEqual(['big-gap']);
+    expect(reasons(1, 0.4)).toEqual([]);
+    expect(reasons(1, null)).toEqual([]);
+    expect(reasons(2.5, 0.7)).toEqual(['vix-up', 'big-gap']);
+    expect(reasons(3, 1, -1)).toEqual([]);
+    const noGap: StrategyParams = { ...on, rider: { ...on.rider, strongDayGapPct: 0 } };
+    expect(reasons(1, 1, 2, noGap)).toEqual([]);
+  });
+
+  it('buys 2 lots on a strong day and 1 otherwise', () => {
+    expect(riderLots(true, on)).toBe(2);
+    expect(riderLots(false, on)).toBe(1);
+    const oneLot: StrategyParams = { ...on, rider: { ...on.rider, strongDayLots: 1 } };
+    expect(riderLots(true, oneLot)).toBe(1);
   });
 
   it('does not sell a strong-day trade on the VWAP check, but still squares it off', () => {
