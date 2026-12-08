@@ -23,6 +23,7 @@ import {
   riderHoldEndsAt,
   type RiderStrongDayReason,
 } from './vwapRider.js';
+import type { Zone, ZoneDecision } from './zoneReversal.js';
 
 /** Plain-English rationale stored in the `rationale` column; technical detail lives in the snapshot. */
 export const RATIONALE_MAX_CHARS = 1200;
@@ -324,10 +325,13 @@ export function describeBuy(input: {
   /** Contracts that passed the checks; the best-ranked one was bought. */
   candidateCount: number;
   params: StrategyParams;
+  /** A zone reversal (zoneReversal.ts): the zone and the candle that turned at it. */
+  zone?: { zone: Zone; pattern: CandlePatternName };
 }): string {
   const { candidate, fillPrice, params } = input;
   const direction = candidate.side === 'CE' ? 'rise' : 'fall';
   const chartPlan = input.reading.chart?.plans[candidate.side];
+  const zoneWhy = input.zone ? zoneTurnText(input.reading, candidate.side, input.zone) : null;
   const opening =
     `Bought 1 lot (${candidate.lotSize} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
     `at ${formatIstTime(input.now)}, betting that ${candidate.index} will ${direction}. `;
@@ -338,8 +342,10 @@ export function describeBuy(input: {
   if (candidate.plan && chartPlan) {
     return finish(
       opening +
-        `Why: ${joinReasons(supportingReasons(input.reading, candidate.side, 3))}. ` +
-        `${chartText(input.reading, candidate.side, params)}${pick} ` +
+        (zoneWhy ??
+          `Why: ${joinReasons(supportingReasons(input.reading, candidate.side, 3))}. ` +
+            chartText(input.reading, candidate.side, params)) +
+        `${pick} ` +
         planText({
           index: candidate.index,
           side: candidate.side,
@@ -359,13 +365,68 @@ export function describeBuy(input: {
   const indexStop = indexStopText(candidate.index, candidate.side, input.reading.spot, params);
   return finish(
     opening +
-      `Why: ${joinReasons(supportingReasons(input.reading, candidate.side))}. ` +
-      `${roomText(input.reading, candidate.side, params)}${pick} ` +
+      (zoneWhy ??
+        `Why: ${joinReasons(supportingReasons(input.reading, candidate.side))}. ` +
+          roomText(input.reading, candidate.side, params)) +
+      `${pick} ` +
       `Plan: sell if the price falls to ${formatInr(stopPrice)} (−${params.stopLossPct}%)${indexStop}, ` +
       `protect profits once it reaches ${formatInr(protectFrom)} (+${params.breakevenActivatePct}%) ` +
       `by moving the exit up to ${formatInr(lockAt)}, keep a growing share of bigger gains, ` +
       `and sell by ${formatClockTime(params.squareOffMinute)} at the latest.`,
   );
+}
+
+/** "resistance 26,000–26,150 (last week's analyst lists)" or "support 25,900 (…)". */
+function zoneText(zone: Zone): string {
+  const range =
+    zone.low === zone.high
+      ? wholeNumber.format(zone.low)
+      : `${wholeNumber.format(zone.low)}–${wholeNumber.format(zone.high)}`;
+  const from =
+    zone.from === 'analyst'
+      ? "last week's analyst lists"
+      : `the ${zone.kind === 'resistance' ? 'call' : 'put'} strike with the most new positions today`;
+  return `${zone.kind} ${range} (${from})`;
+}
+
+/** The "Why:" of a zone reversal BUY. */
+function zoneTurnText(
+  reading: IndexReading,
+  side: OptionSide,
+  input: { zone: Zone; pattern: CandlePatternName },
+): string {
+  const at = reading.spot === null ? '' : ` (${wholeNumber.format(reading.spot)})`;
+  const pattern = PATTERN_TEXT[input.pattern] ?? input.pattern.replaceAll('_', ' ');
+  return (
+    `Why: the 15-minute trend is flat, so the market is moving sideways, and ${reading.index}${at} ` +
+    `is at ${zoneText(input.zone)}; the last 5-minute candles show ${pattern}, so we bet on a ` +
+    `${side === 'CE' ? 'bounce up' : 'turn down'} from that zone. `
+  );
+}
+
+/**
+ * What the zone check saw when the bot skipped on a flat 15-minute trend, added to the SKIP
+ * text; null when it did not look (the trend was not flat, or the bot had other reasons).
+ */
+export function describeZoneSkip(decision: ZoneDecision, index: string): string | null {
+  if (decision.action === 'BUY') {
+    return null;
+  }
+  switch (decision.reason) {
+    case 'not-at-zone':
+      return `Zone check: ${index} is not near a support or resistance zone.`;
+    case 'at-both':
+      return `Zone check: ${index} is at ${decision.zones.map(zoneText).join(' and ')} at once, so there is no side to take.`;
+    case 'no-turn-candle': {
+      const zone = decision.zones[0];
+      const turn = zone?.kind === 'resistance' ? 'down' : 'up';
+      return zone
+        ? `Zone check: ${index} is at ${zoneText(zone)}, but the last 5-minute candle has not turned ${turn} from it.`
+        : null;
+    }
+    default:
+      return null;
+  }
 }
 
 /** The rider's exit marks, "10:00, 10:30, 11:00 …" in words: "on the hour and half-hour". */

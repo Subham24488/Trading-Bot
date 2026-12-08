@@ -1,0 +1,15 @@
+{
+  "2026-09-14": { "source": "Choice Broking weekly, 11 Sep 2026", "resistance": [[23900,24150]], "support": [[23000,23250]] },
+  "2026-09-21": { "source": "Choice Broking weekly, 20 Sep 2026", "resistance": [[23500,23800]], "support": [[22950,23100]] },
+  "2026-09-28": { "source": "Choice Broking weekly, 25 Sep 2026", "resistance": [[23400,23600]], "support": [[22800,23000]] },
+  "2026-10-05": { "source": "Choice Broking weekly, 3 Oct 2026", "resistance": [[22800,23000]], "support": [[22180,22350]] },
+  "2026-10-12": { "source": "Choice Broking weekly, 9 and 11 Oct 2026", "resistance": [[22800,23100]], "support": [[22000,22180]] },
+  "2026-10-19": { "source": "Choice Broking weekly, 18 Oct 2026", "resistance": [[23400,23800]], "support": [[22500,22700]] },
+  "2026-10-26": { "source": "Choice Broking weekly, 24 Oct 2026", "resistance": [[23000,23200]], "support": [[22200,22350]] },
+  "2026-11-02": { "source": "Choice Broking weekly, 31 Oct 2026", "resistance": [[23200,23200], [23700,23700], [24000,24000]], "support": [[22400,22400], [22600,22600], [22850,22850]] },
+  "2026-11-09": { "source": "Choice Broking weekly, 7 Nov 2026", "resistance": [[25350,25800]], "support": [[24000,24400]] },
+  "2026-11-16": { "source": "Choice Broking weekly, 14 Nov 2026", "resistance": [[25450,25800]], "support": [[24800,25000]] },
+  "2026-11-23": { "source": "Choice Broking weekly, 21 Nov 2026", "resistance": [[26300,26500]], "support": [[25000,25400]] },
+  "2026-11-30": { "source": "Choice Broking weekly, 27 Nov 2026", "resistance": [[26000,26300]], "support": [[25000,25300]] },
+  "2026-12-07": { "source": "Choice Broking weekly, 5 Dec 2026", "resistance": [[26000,26150]], "support": [[25000,25300]] }
+}

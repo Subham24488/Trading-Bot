@@ -141,6 +141,16 @@ export const decisionSnapshotSchema = z.object({
       riderStrongDay: z.boolean().optional(),
       /** VWAP rider BUY: lots bought (`rider.strongDayLots` on a strong day). */
       lots: z.number().int().positive().optional(),
+      /** Zone reversal BUY (zoneReversal.ts): the zone and the candle that turned at it. */
+      zone: z
+        .object({
+          kind: z.enum(['support', 'resistance']),
+          low: z.number(),
+          high: z.number(),
+          from: z.enum(['analyst', 'open-interest']),
+          pattern: z.string(),
+        })
+        .optional(),
     })
     .optional(),
   position: z

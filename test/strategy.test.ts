@@ -23,6 +23,7 @@ import {
   describeExit,
   describeHold,
   describeSkip,
+  describeZoneSkip,
 } from '../src/strategy/rationale.js';
 import {
   globalMoodSignal,
@@ -35,6 +36,13 @@ import {
   type Vote,
 } from '../src/strategy/signals.js';
 import { checkTrendDay, type TrendDay } from '../src/strategy/trendDay.js';
+import {
+  decideZoneEntry,
+  openInterestZones,
+  readAnalystLevels,
+  weekMonday,
+  type WeekLevels,
+} from '../src/strategy/zoneReversal.js';
 import {
   fiveMinuteBars,
   ist,
@@ -51,6 +59,7 @@ const withPullback: StrategyParams = { ...current, requirePullback: true };
 /** The defaults with the chasing check turned off. */
 const withoutChasing: StrategyParams = { ...current, blockChasing: false };
 const JARGON = /\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i;
+type GateIdList = Parameters<typeof decideZoneEntry>[0]['botBlockedBy'];
 
 function chainRow(
   side: 'CE' | 'PE',
@@ -1969,5 +1978,221 @@ describe('trend days', () => {
     // Without a trend day the stop stays under the setup candles.
     const plain = readIndex(data, backdrop, current, at('10:35'));
     expect(plain.chart?.plans.CE.stopBeyondBrokenLevel).toBeUndefined();
+  });
+});
+
+describe('zone reversals while the 15-minute trend is flat (2026-12-09)', () => {
+  const now = ist('2026-12-08', '12:00');
+  const week: WeekLevels = {
+    source: 'Choice Broking weekly, 5 Dec 2026',
+    resistance: [[26_000, 26_150]],
+    support: [[25_000, 25_300]],
+  };
+  const turnsDown = {
+    pattern: 'bearish_engulfing',
+    side: 'PE',
+    confirms: 'PE',
+    shapeConfirms: 'PE',
+  } as const;
+  const turnsUp = {
+    pattern: 'bullish_engulfing',
+    side: 'CE',
+    confirms: 'CE',
+    shapeConfirms: 'CE',
+  } as const;
+  const flatAt = (spot: number, candle: Partial<ChartRead['candle']>) =>
+    reading({ spot, chart: chartRead({ higherTrend: 'flat', candle }) });
+  const zoneCheck = (
+    spot: number,
+    candle: Partial<ChartRead['candle']>,
+    extra: { week?: WeekLevels | null; chain?: ChainQuote[]; botBlockedBy?: GateIdList } = {},
+    rules: StrategyParams = current,
+  ) =>
+    decideZoneEntry(
+      {
+        reading: flatAt(spot, candle),
+        botBlockedBy: extra.botBlockedBy ?? ['no-clear-trend'],
+        spot,
+        chain: extra.chain ?? [],
+        week: extra.week === undefined ? week : extra.week,
+      },
+      rules,
+    );
+
+  it('the bot itself skips a flat 15-minute trend for that one reason', () => {
+    expect(
+      decideEntry(
+        { now, readings: [flatAt(25_990, turnsDown)], day: quietDay, vixPct: 0 },
+        current,
+      ),
+    ).toMatchObject({ action: 'SKIP', blockedBy: ['no-clear-trend'] });
+  });
+
+  it('buys a put at a resistance zone once the candle turns down', () => {
+    // 0.15% of 25,990 is 39 points: 25,990 counts as at the 26,000–26,150 zone.
+    expect(zoneCheck(25_990, turnsDown)).toEqual({
+      action: 'BUY',
+      side: 'PE',
+      zone: { kind: 'resistance', low: 26_000, high: 26_150, from: 'analyst' },
+      pattern: 'bearish_engulfing',
+    });
+  });
+
+  it('buys a call at a support zone once the candle turns up', () => {
+    expect(zoneCheck(25_320, turnsUp)).toMatchObject({
+      action: 'BUY',
+      side: 'CE',
+      zone: { kind: 'support', low: 25_000, high: 25_300, from: 'analyst' },
+    });
+  });
+
+  it('waits at a zone until the candle turns away from it', () => {
+    expect(zoneCheck(25_990, turnsUp)).toMatchObject({ action: 'SKIP', reason: 'no-turn-candle' });
+    expect(zoneCheck(25_990, { pattern: 'none', side: null })).toMatchObject({
+      action: 'SKIP',
+      reason: 'no-turn-candle',
+    });
+  });
+
+  it('does not trade between zones', () => {
+    // 25,950 is 50 points under the resistance: more than 0.15% away.
+    expect(zoneCheck(25_950, turnsDown)).toMatchObject({ action: 'SKIP', reason: 'not-at-zone' });
+    expect(zoneCheck(25_600, turnsDown)).toMatchObject({ action: 'SKIP', reason: 'not-at-zone' });
+  });
+
+  it('does not trade at a support and a resistance at once', () => {
+    const squeezed = { ...week, support: [[25_960, 25_980]] as Array<[number, number]> };
+    expect(zoneCheck(25_990, turnsDown, { week: squeezed })).toMatchObject({
+      action: 'SKIP',
+      reason: 'at-both',
+    });
+  });
+
+  it("takes today's biggest open-interest build-up as a zone: calls above the price, puts below", () => {
+    const chain = [
+      // Below the price: not a resistance.
+      chainRow('CE', 25_650, 9_000_000, 2_000_000),
+      chainRow('CE', 25_800, 9_000_000, 500_000),
+      chainRow('CE', 25_900, 9_000_000, 800_000),
+      chainRow('PE', 25_700, 9_000_000, 600_000),
+      chainRow('PE', 25_600, 9_000_000, 900_000),
+      // Above the price: not a support.
+      chainRow('PE', 25_800, 9_000_000, 3_000_000),
+    ];
+    expect(openInterestZones({ chain, index: 'NIFTY', spot: 25_700, slackPoints: 38 })).toEqual([
+      { kind: 'resistance', low: 25_900, high: 25_900, from: 'open-interest' },
+      { kind: 'support', low: 25_600, high: 25_600, from: 'open-interest' },
+    ]);
+    // Without analyst levels for the week, a turn up at the 25,600 put build-up still buys.
+    expect(zoneCheck(25_610, turnsUp, { week: null, chain })).toMatchObject({
+      action: 'BUY',
+      side: 'CE',
+      zone: { kind: 'support', low: 25_600, from: 'open-interest' },
+    });
+  });
+
+  it("looks only when the bot's single reason to skip is the flat trend", () => {
+    for (const botBlockedBy of [
+      ['no-clear-trend', 'cooldown'],
+      ['entry-window', 'no-clear-trend'],
+      ['daily-trade-limit', 'no-clear-trend'],
+    ] as GateIdList[]) {
+      expect(zoneCheck(25_990, turnsDown, { botBlockedBy })).toMatchObject({
+        action: 'SKIP',
+        reason: 'bot-blocked',
+      });
+    }
+    const unknownTrend = decideZoneEntry(
+      {
+        reading: reading({
+          spot: 25_990,
+          chart: chartRead({ higherTrend: null, candle: turnsDown }),
+        }),
+        botBlockedBy: ['no-clear-trend'],
+        spot: 25_990,
+        chain: [],
+        week,
+      },
+      current,
+    );
+    expect(unknownTrend).toMatchObject({ action: 'SKIP', reason: 'trend-not-flat' });
+  });
+
+  it('is off when zoneReversal is null', () => {
+    expect(zoneCheck(25_990, turnsDown, {}, { ...current, zoneReversal: null })).toMatchObject({
+      action: 'SKIP',
+      reason: 'off',
+    });
+  });
+
+  it("finds the week's analyst levels by its Monday, and the levels file is in shape", () => {
+    expect(weekMonday('2026-12-07')).toBe('2026-12-07');
+    expect(weekMonday('2026-12-09')).toBe('2026-12-07');
+    expect(weekMonday('2026-12-13')).toBe('2026-12-07');
+    expect(weekMonday('2026-12-14')).toBe('2026-12-14');
+    const levels = readAnalystLevels('data/analyst-levels.json');
+    expect(levels['2026-12-07']).toMatchObject({
+      resistance: [[26_000, 26_150]],
+      support: [[25_000, 25_300]],
+    });
+  });
+
+  it('explains a zone BUY and a zone SKIP in plain words', () => {
+    const put: ContractCandidate = {
+      symbol: 'NIFTY26D1526000PE',
+      index: 'NIFTY',
+      side: 'PE',
+      strike: 26_000,
+      expiry: '2026-12-15',
+      token: 2,
+      lotSize: 65,
+      ltp: 150,
+      bid: 149.9,
+      ask: 150.1,
+      spreadPct: 0.13,
+      oi: 5_000_000,
+      volume: 50_000,
+      delta: -0.42,
+      ivToHv: 1.05,
+      stepsFromAtm: 0,
+      moneyness: 'at the money',
+      feeInr: 66,
+      plan: null,
+      rank: 1,
+    };
+    const zone = { kind: 'resistance', low: 26_000, high: 26_150, from: 'analyst' } as const;
+    const buy = describeBuy({
+      now,
+      candidate: put,
+      fillPrice: 150.1,
+      reading: flatAt(25_990, turnsDown),
+      candidateCount: 3,
+      params: current,
+      zone: { zone, pattern: 'bearish_engulfing' },
+    });
+    expect(buy).not.toMatch(JARGON);
+    expect(buy).toContain(
+      "Why: the 15-minute trend is flat, so the market is moving sideways, and NIFTY (25,990) is at resistance 26,000–26,150 (last week's analyst lists); the last 5-minute candles show a down candle that swallowed the rise before it, so we bet on a turn down from that zone.",
+    );
+    expect(
+      describeZoneSkip({ action: 'SKIP', reason: 'no-turn-candle', zones: [zone] }, 'NIFTY'),
+    ).toBe(
+      "Zone check: NIFTY is at resistance 26,000–26,150 (last week's analyst lists), but the last 5-minute candle has not turned down from it.",
+    );
+    expect(
+      describeZoneSkip(
+        {
+          action: 'SKIP',
+          reason: 'no-turn-candle',
+          zones: [{ kind: 'support', low: 25_600, high: 25_600, from: 'open-interest' }],
+        },
+        'NIFTY',
+      ),
+    ).toBe(
+      'Zone check: NIFTY is at support 25,600 (the put strike with the most new positions today), but the last 5-minute candle has not turned up from it.',
+    );
+    expect(
+      describeZoneSkip({ action: 'SKIP', reason: 'trend-not-flat', zones: [] }, 'NIFTY'),
+    ).toBeNull();
   });
 });

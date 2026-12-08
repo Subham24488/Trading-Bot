@@ -45,6 +45,9 @@ const environmentSchema = z
     KITE_INSTRUMENTS_PATH: z.string().min(1).default('data/kite-instruments.json'),
     KITE_INDEX_UNDERLYINGS_PATH: z.string().min(1).default('data/kite-index-underlyings.json'),
     STRATEGY_LEDGER_PATH: z.string().min(1).default('data/strategy-enhancements.json'),
+    // Last week's major support and resistance from the weekend analyst lists, used by zone
+    // reversals (src/strategy/zoneReversal.ts). Update it each weekend.
+    ANALYST_LEVELS_PATH: z.string().min(1).default('data/analyst-levels.json'),
     // VWAP rider (src/strategy/vwapRider.ts): off unless 'true'; in live mode it also needs
     // RIDER_LIVE='true'.
     RIDER_ENABLED: z.enum(['true', 'false']).default('false'),
@@ -140,6 +143,7 @@ export const config = {
     simulationDir: parsedEnvironment.SIMULATION_DIR,
     kiteInstrumentsPath: parsedEnvironment.KITE_INSTRUMENTS_PATH,
     kiteIndexUnderlyingsPath: parsedEnvironment.KITE_INDEX_UNDERLYINGS_PATH,
+    analystLevelsPath: parsedEnvironment.ANALYST_LEVELS_PATH,
   },
   review: {
     ledgerPath: parsedEnvironment.STRATEGY_LEDGER_PATH,

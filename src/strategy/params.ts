@@ -154,6 +154,13 @@ export type StrategyParams = {
    * own check time and is not affected.
    */
   entryBreak: { fromMinute: number; untilMinute: number } | null;
+  /**
+   * Zone reversals (zoneReversal.ts): while the 15-minute trend is flat the bot has no side, so
+   * it buys a put at a resistance zone, or a call at a support zone, once the last 5-minute
+   * candle turns away from it. `nearPct`: how close (% of the price) counts as at the zone.
+   * null turns zone trades off.
+   */
+  zoneReversal: { nearPct: number } | null;
   /** On an expiry day, no new trade after this minute; null lets expiry days trade like others. */
   expiryDayLastEntryMinute: number | null;
   /**
@@ -276,6 +283,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // 55-session backtest (2026-12-08): bot entries from 11:00 to 11:29 won 1 of 7 and lost
   // ₹3,666. Skipping them and entries from 13:30: +₹123,469 vs +₹116,733.
   entryBreak: { fromMinute: 11 * 60, untilMinute: 11 * 60 + 30 },
+  // 55-session backtest (2026-12-08, rider on): zone trades while the 15-minute trend is flat made
+  // +₹127,472 against +₹123,469; 7 trades, 4 won. Zones on every day, against the trend, lost.
+  zoneReversal: { nearPct: 0.15 },
   // Off since 2026-11-23 (was 13:30): expiry days trade until the usual last entry time.
   expiryDayLastEntryMinute: null,
   // 39-day backtest: skipping a contract's last two sessions made +₹1,480 on weekly prices.

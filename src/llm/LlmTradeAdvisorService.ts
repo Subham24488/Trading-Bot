@@ -117,7 +117,7 @@ import {
   type OpenPosition,
   type TradeSetup,
 } from '../strategy/decisionEngine.js';
-import { pctChange } from '../strategy/indicators.js';
+import { pctChange, type CandlePatternName } from '../strategy/indicators.js';
 import {
   paramsVersion,
   strategyParams,
@@ -133,6 +133,7 @@ import {
   describeRiderHold,
   describeSkip,
   describeUnrestorableExit,
+  describeZoneSkip,
 } from '../strategy/rationale.js';
 import {
   checkRiderExit,
@@ -151,6 +152,14 @@ import {
   SNAPSHOT_SCHEMA,
   type DecisionSnapshot,
 } from '../strategy/snapshot.js';
+import {
+  decideZoneEntry,
+  readAnalystLevels,
+  weekMonday,
+  type AnalystLevels,
+  type WeekLevels,
+  type Zone,
+} from '../strategy/zoneReversal.js';
 import { estimateOptionsRoundTripCost } from './optionTradeCosts.js';
 
 /** Read-only Kite access; order placement is deliberately not part of this type. */
@@ -179,6 +188,8 @@ export type LlmTradeAdvisorOptions = {
   params?: StrategyParams;
   /** Sounds on every stored BUY and EXIT (live loop only; replays are not given one). */
   siren?: Pick<SirenPlayer, 'play'>;
+  /** Analyst levels for zone reversals; defaults to the file at `ANALYST_LEVELS_PATH`. */
+  analystLevels?: AnalystLevels;
 };
 
 /** The stop-loss order is checked this often between cycles. */
@@ -307,6 +318,9 @@ export class LlmTradeAdvisorService {
    * today's stored decisions on the first cycle of a day, so a restart keeps it.
    */
   private trendDays: { ymd: string; byIndex: Partial<Record<string, TrendDay>> } | null = null;
+  /** Analyst levels for zone reversals: given, or read from the file once a day. */
+  private readonly givenAnalystLevels: AnalystLevels | undefined;
+  private analystLevels: { ymd: string; levels: AnalystLevels } | null = null;
 
   public constructor(options: LlmTradeAdvisorOptions) {
     this.llm = options.llm;
@@ -323,6 +337,7 @@ export class LlmTradeAdvisorService {
     });
     this.params = options.params ?? this.paramsFromEnvironment();
     this.siren = options.siren;
+    this.givenAnalystLevels = options.analystLevels;
   }
 
   /** `strategyParams` from the environment, with the VWAP rider on only where RIDER_* allow it. */
@@ -1129,6 +1144,13 @@ export class LlmTradeAdvisorService {
     const day = summarizeDay(rows, now);
     const entry = decideEntry({ now, readings, day, vixPct: view.backdrop.vixPct }, this.params);
     if (entry.action === 'SKIP') {
+      // A flat 15-minute trend gives the bot no side; a zone reversal may still trade.
+      const zoneNote = entry.reading
+        ? await this.lookForZoneEntry(view, readings, now, entry.reading, entry.blockedBy)
+        : null;
+      if (typeof zoneNote === 'number') {
+        return zoneNote;
+      }
       return this.storeSkip({
         view,
         readings,
@@ -1136,6 +1158,7 @@ export class LlmTradeAdvisorService {
         blockedBy: entry.blockedBy,
         leaning: entry.leaning,
         reading: entry.reading,
+        ...(zoneNote ? { detail: zoneNote } : {}),
       });
     }
 
@@ -1187,6 +1210,95 @@ export class LlmTradeAdvisorService {
 
     // Candidates are ranked best first: the top one is the strike closest to `targetDelta`.
     return this.storeBuy({ view, readings, now, reading: entry.reading, candidates });
+  }
+
+  /**
+   * After the bot's own entry skipped: a zone reversal (zoneReversal.ts) while the 15-minute trend
+   * is flat. Returns the rows stored for its BUY, or what the zone check saw (null when it did not
+   * look) for the SKIP text.
+   */
+  private async lookForZoneEntry(
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+    reading: IndexReading,
+    botBlockedBy: readonly GateId[],
+  ): Promise<number | string | null> {
+    const data = view.indexes.find((item) => item.index === reading.index);
+    if (!data || this.params.zoneReversal === null) {
+      return null;
+    }
+    const zone = decideZoneEntry(
+      {
+        reading,
+        botBlockedBy,
+        spot: data.spot,
+        chain: data.chain,
+        week: this.weekLevels(view.todayYmd),
+      },
+      this.params,
+    );
+    if (zone.action === 'SKIP') {
+      return describeZoneSkip(zone, reading.index);
+    }
+    const chart = reading.chart;
+    const chartPlan = chart?.plans[zone.side];
+    const { candidates } =
+      data.spot !== null
+        ? buildCandidates(
+            {
+              chain: data.chain,
+              index: reading.index,
+              side: zone.side,
+              spot: data.spot,
+              step: data.step,
+              todayYmd: view.todayYmd,
+              indexDaily: view.indexDaily[reading.index] ?? [],
+              ...(chart && chartPlan
+                ? {
+                    plan: {
+                      stopSpot: chartPlan.stopSpot,
+                      targetSpot: chartPlan.targetSpot,
+                      riskPoints: chartPlan.riskPoints,
+                      rewardPoints: chartPlan.rewardPoints,
+                      atr: chart.atr,
+                    },
+                  }
+                : {}),
+            },
+            this.params,
+          )
+        : { candidates: [] };
+    if (candidates.length === 0) {
+      return `Zone check: ${reading.index} is at a ${zone.zone.kind} zone and turned, but no option passed the checks.`;
+    }
+    return this.storeBuy({
+      view,
+      readings,
+      now,
+      reading,
+      candidates,
+      zone: { zone: zone.zone, pattern: zone.pattern },
+    });
+  }
+
+  /** This week's analyst levels; a missing or broken file means open-interest zones only. */
+  private weekLevels(ymd: string): WeekLevels | null {
+    if (this.analystLevels?.ymd !== ymd) {
+      let levels: AnalystLevels = this.givenAnalystLevels ?? {};
+      if (!this.givenAnalystLevels) {
+        try {
+          levels = readAnalystLevels(config.llm.analystLevelsPath);
+        } catch (error) {
+          this.logger.warn(
+            { path: config.llm.analystLevelsPath, error: String(error) },
+            'Analyst levels could not be read; zone reversals use open-interest zones only.',
+          );
+        }
+      }
+      this.analystLevels = { ymd, levels };
+    }
+    return this.analystLevels.levels[weekMonday(ymd)] ?? null;
   }
 
   /**
@@ -1693,6 +1805,8 @@ export class LlmTradeAdvisorService {
     riderStrongDay?: boolean;
     /** VWAP rider only: why the day is strong, for the BUY rationale. */
     strongDayReasons?: RiderStrongDayReason[];
+    /** Zone reversal only (a bot trade): the zone and the candle that turned at it. */
+    zone?: { zone: Zone; pattern: CandlePatternName };
   }): Promise<number> {
     if (this.position) {
       throw new Error(
@@ -1776,6 +1890,7 @@ export class LlmTradeAdvisorService {
             reading: input.reading,
             candidateCount: input.candidates.length,
             params: this.params,
+            ...(input.zone ? { zone: input.zone } : {}),
           });
     const meta: DecisionMeta = {
       confidence: Math.abs(input.reading.score) / SIGNAL_NAMES.length,
@@ -1819,6 +1934,7 @@ export class LlmTradeAdvisorService {
             ...(plan ? { plan } : {}),
             setup,
             ...(rider ? { riderStrongDay: input.riderStrongDay === true, lots } : {}),
+            ...(input.zone ? { zone: { ...input.zone.zone, pattern: input.zone.pattern } } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: feeInr, lotSize: quantity },
@@ -1845,6 +1961,12 @@ export class LlmTradeAdvisorService {
       fillPrice,
       pickedBy,
       setup,
+      ...(input.zone
+        ? {
+            zone: `${input.zone.zone.kind} ${input.zone.zone.low}–${input.zone.zone.high} (${input.zone.zone.from})`,
+            pattern: input.zone.pattern,
+          }
+        : {}),
       ...(riderStop !== null
         ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true, lots }
         : {}),
