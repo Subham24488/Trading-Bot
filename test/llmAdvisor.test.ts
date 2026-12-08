@@ -762,8 +762,8 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
         marketSnapshot: { blockedBy: expect.arrayContaining(['cooldown']) },
       });
 
-      // After the cooldown the next cycle may BUY, under a new tuuid.
-      vi.setSystemTime(ist('2026-10-21', '11:05'));
+      // After the cooldown and the 11:00–11:29 entry break, the next cycle may BUY, under a new tuuid.
+      vi.setSystemTime(ist('2026-10-21', '11:30'));
       await advisor.runDecisionCycle();
       const rebuy = storedRows()[4];
       expect(rebuy).toMatchObject({ action: 'BUY' });
@@ -1147,7 +1147,7 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       await advisor.runDecisionCycle();
       expect(storedRows()[2]?.marketSnapshot.exit?.reason).toBe('profit-lock');
       setOptionPriceFactor(1);
-      vi.setSystemTime(ist('2026-10-21', '11:05'));
+      vi.setSystemTime(ist('2026-10-21', '11:30'));
       await advisor.runDecisionCycle();
       expect(storedRows()[3]).toMatchObject({ action: 'BUY' });
     } finally {
@@ -1180,7 +1180,7 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       // Past the cool-down the same market buys again, though the day is up over ₹1,500 (the
       // day-profit lock is off since 2026-11-23).
       setOptionPriceFactor(1);
-      vi.setSystemTime(ist('2026-10-21', '11:15'));
+      vi.setSystemTime(ist('2026-10-21', '11:30'));
       await advisor.runDecisionCycle();
       expect(storedRows().at(-1)).toMatchObject({ action: 'BUY' });
     } finally {

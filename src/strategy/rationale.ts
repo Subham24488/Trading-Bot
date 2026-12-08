@@ -85,7 +85,10 @@ function supportingReasons(reading: IndexReading, side: OptionSide, limit = 4): 
 
 const GATE_TEXT: Record<GateId, (params: StrategyParams) => string> = {
   'entry-window': (p) =>
-    `new trades are only opened between ${formatClockTime(p.entryStartMinute)} and ${formatClockTime(p.lastEntryMinute)}`,
+    `new trades are only opened between ${formatClockTime(p.entryStartMinute)} and ${formatClockTime(p.lastEntryMinute)}` +
+    (p.entryBreak === null
+      ? ''
+      : `, with a break from ${formatClockTime(p.entryBreak.fromMinute)} to ${formatClockTime(p.entryBreak.untilMinute)}`),
   'daily-trade-limit': (p) => `we already made the maximum of ${p.maxTradesPerDay} trades today`,
   'daily-loss-limit': (p) =>
     `we already had ${p.maxLosingTradesPerDay} losing trades today, so we stop for the day to protect capital`,

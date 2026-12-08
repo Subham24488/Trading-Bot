@@ -616,7 +616,8 @@ describe('chart gates', () => {
         day: quietDay,
         vixPct: 0,
       },
-      params,
+      // The real 11:20 moment, with the 11:00–11:29 entry break off to see the chart gates alone.
+      { ...params, entryBreak: null },
     );
     // The last 15-minute candle of this fall also points down, against the call.
     expect(decision).toMatchObject({
@@ -630,7 +631,7 @@ describe('chart gates', () => {
         day: quietDay,
         vixPct: 0,
       },
-      current,
+      { ...current, entryBreak: null },
     );
     expect(pullback.action === 'SKIP' && pullback.blockedBy).toContain('no-clear-trend');
   });
@@ -1193,42 +1194,64 @@ describe('entry limits with the defaults (2026-11-23)', () => {
       current,
     ).action;
 
-  it('takes the last new trade at the 13:55 check, none from 14:00', () => {
-    expect(buyAt('13:55')).toBe('BUY');
-    expect(buyAt('14:00')).toBe('SKIP');
+  it('takes the last new trade at the 13:25 check, none from 13:30 (2026-12-08)', () => {
+    expect(buyAt('13:25')).toBe('BUY');
+    expect(buyAt('13:30')).toBe('SKIP');
+    expect(buyAt('13:55')).toBe('SKIP');
     expect(
       describeSkip({
-        now: ist('2026-10-21', '14:00'),
+        now: ist('2026-10-21', '13:30'),
         blockedBy: ['entry-window'],
         leaning: null,
         reading: null,
         params: current,
       }),
-    ).toContain('new trades are only opened between 9:30 AM and 1:55 PM');
+    ).toContain(
+      'new trades are only opened between 9:30 AM and 1:25 PM, with a break from 11:00 AM to 11:30 AM',
+    );
+  });
+
+  it('takes no new trade from 11:00 to 11:29, and buys again from 11:30 (2026-12-08)', () => {
+    expect(buyAt('10:55')).toBe('BUY');
+    expect(buyAt('11:00')).toBe('SKIP');
+    expect(buyAt('11:25')).toBe('SKIP');
+    expect(buyAt('11:30')).toBe('BUY');
+    const skip = decideEntry(
+      { now: ist('2026-10-21', '11:10'), readings: [reading({})], day: quietDay, vixPct: 0 },
+      current,
+    );
+    expect(skip).toMatchObject({ action: 'SKIP', blockedBy: ['entry-window'] });
+    // With the break turned off, 11:10 buys as before.
+    expect(
+      decideEntry(
+        { now: ist('2026-10-21', '11:10'), readings: [reading({})], day: quietDay, vixPct: 0 },
+        { ...current, entryBreak: null },
+      ).action,
+    ).toBe('BUY');
   });
 
   it('trades an expiry day like any other day', () => {
-    expect(buyAt('13:45', quietDay, true)).toBe('BUY');
+    expect(buyAt('13:25', quietDay, true)).toBe('BUY');
   });
 
   it('stops for the day after the third losing trade, not the second', () => {
-    expect(buyAt('11:00', { ...quietDay, trades: 2, losingTrades: 2 })).toBe('BUY');
-    expect(buyAt('11:00', { ...quietDay, trades: 3, losingTrades: 3 })).toBe('SKIP');
+    expect(buyAt('12:00', { ...quietDay, trades: 2, losingTrades: 2 })).toBe('BUY');
+    expect(buyAt('12:00', { ...quietDay, trades: 3, losingTrades: 3 })).toBe('SKIP');
   });
 
   it('waits 10 minutes after a sale, and still takes at most 3 trades a day', () => {
     const soldAt = (minutesAgo: number) => ({
       ...quietDay,
       trades: 1,
-      lastExitAt: new Date(ist('2026-10-21', '11:00').getTime() - minutesAgo * 60_000),
+      lastExitAt: new Date(ist('2026-10-21', '12:00').getTime() - minutesAgo * 60_000),
     });
-    expect(buyAt('11:00', soldAt(9))).toBe('SKIP');
-    expect(buyAt('11:00', soldAt(10))).toBe('BUY');
-    expect(buyAt('11:00', { ...quietDay, trades: 3 })).toBe('SKIP');
+    expect(buyAt('12:00', soldAt(9))).toBe('SKIP');
+    expect(buyAt('12:00', soldAt(10))).toBe('BUY');
+    expect(buyAt('12:00', { ...quietDay, trades: 3 })).toBe('SKIP');
   });
 
   it('keeps trading however much the day is up', () => {
-    expect(buyAt('11:00', { ...quietDay, trades: 1, netPnlInr: 5_000 })).toBe('BUY');
+    expect(buyAt('12:00', { ...quietDay, trades: 1, netPnlInr: 5_000 })).toBe('BUY');
   });
 });
 

@@ -455,7 +455,11 @@ export function decideEntry(
 ): EntryDecision {
   const minute = istClock(input.now).minute;
   const common: GateId[] = [];
-  if (minute < params.entryStartMinute || minute > params.lastEntryMinute) {
+  const inBreak =
+    params.entryBreak !== null &&
+    minute >= params.entryBreak.fromMinute &&
+    minute < params.entryBreak.untilMinute;
+  if (minute < params.entryStartMinute || minute > params.lastEntryMinute || inBreak) {
     common.push('entry-window');
   }
   if (input.day.trades >= params.maxTradesPerDay) {

@@ -148,6 +148,12 @@ export type StrategyParams = {
   entryMode: EntryMode;
   entryStartMinute: number;
   lastEntryMinute: number;
+  /**
+   * A break inside the entry window: no new bot trade from `fromMinute` up to (not including)
+   * `untilMinute`. Open trades are still managed. null means no break. The VWAP rider has its
+   * own check time and is not affected.
+   */
+  entryBreak: { fromMinute: number; untilMinute: number } | null;
   /** On an expiry day, no new trade after this minute; null lets expiry days trade like others. */
   expiryDayLastEntryMinute: number | null;
   /**
@@ -263,9 +269,13 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // Replays of 10-22, 11-11 and 11-13: vote-led entries won 38% at ₹10/₹10, pullbacks 60–80%.
   entryMode: 'pullback',
   entryStartMinute: 9 * 60 + 30,
-  // 45-session backtest (2026-11-23): entries from 14:00 lost ₹2,934, so the 13:55 check is the
-  // last that may buy.
-  lastEntryMinute: 13 * 60 + 55,
+  // 45-session backtest (2026-11-23): entries from 14:00 lost ₹2,934, so the 13:55 check was the
+  // last that may buy. 55-session backtest (2026-12-08): bot entries from 13:30 won 2 of 8 and
+  // lost ₹3,262, so the 13:25 check is now the last.
+  lastEntryMinute: 13 * 60 + 25,
+  // 55-session backtest (2026-12-08): bot entries from 11:00 to 11:29 won 1 of 7 and lost
+  // ₹3,666. Skipping them and entries from 13:30: +₹123,469 vs +₹116,733.
+  entryBreak: { fromMinute: 11 * 60, untilMinute: 11 * 60 + 30 },
   // Off since 2026-11-23 (was 13:30): expiry days trade until the usual last entry time.
   expiryDayLastEntryMinute: null,
   // 39-day backtest: skipping a contract's last two sessions made +₹1,480 on weekly prices.
