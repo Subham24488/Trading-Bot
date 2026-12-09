@@ -1,4 +1,5 @@
 import { estimateOptionsRoundTripCost } from '../llm/optionTradeCosts.js';
+import { levelSellSpot, type LevelTarget } from './analystLevelExit.js';
 import type { LevelKind } from './chart.js';
 import { formatClockTime, formatIstTime, minutesBetween } from './clock.js';
 import type { ContractCandidate, ContractPlan } from './contracts.js';
@@ -52,8 +53,10 @@ function formatExpiry(ymd: string): string {
   return `${day} ${MONTHS[(month ?? 1) - 1]}`;
 }
 
-function finish(text: string): string {
-  return text.length <= RATIONALE_MAX_CHARS ? text : `${text.slice(0, RATIONALE_MAX_CHARS - 1)}…`;
+/** Caps a rationale at `RATIONALE_MAX_CHARS`; a `tail` is always kept whole, at the end. */
+function finish(text: string, tail = ''): string {
+  const room = RATIONALE_MAX_CHARS - tail.length;
+  return (text.length <= room ? text : `${text.slice(0, room - 1)}…`) + tail;
 }
 
 function joinReasons(reasons: readonly string[]): string {
@@ -327,8 +330,14 @@ export function describeBuy(input: {
   params: StrategyParams;
   /** A zone reversal (zoneReversal.ts): the zone and the candle that turned at it. */
   zone?: { zone: Zone; pattern: CandlePatternName };
+  /** The analyst zone ahead, where the trade is sold (analystLevelExit.ts). */
+  levelTarget?: LevelTarget;
 }): string {
   const { candidate, fillPrice, params } = input;
+  const levelSale =
+    input.levelTarget && params.analystLevelExit
+      ? ` ${levelSaleText(candidate.index, candidate.side, input.levelTarget, params.analystLevelExit)}`
+      : '';
   const direction = candidate.side === 'CE' ? 'rise' : 'fall';
   const chartPlan = input.reading.chart?.plans[candidate.side];
   const zoneWhy = input.zone ? zoneTurnText(input.reading, candidate.side, input.zone) : null;
@@ -357,6 +366,7 @@ export function describeBuy(input: {
             ? { brokenLevelName: input.reading.trendDayEntry.trigger.name }
             : {}),
         }),
+      levelSale,
     );
   }
   const stopPrice = fillPrice * (1 - params.stopLossPct / 100);
@@ -373,15 +383,34 @@ export function describeBuy(input: {
       `protect profits once it reaches ${formatInr(protectFrom)} (+${params.breakevenActivatePct}%) ` +
       `by moving the exit up to ${formatInr(lockAt)}, keep a growing share of bigger gains, ` +
       `and sell by ${formatClockTime(params.squareOffMinute)} at the latest.`,
+    levelSale,
+  );
+}
+
+/** "26,000–26,150", or "25,900" for a single level. */
+function rangeText(low: number, high: number): string {
+  return low === high
+    ? wholeNumber.format(low)
+    : `${wholeNumber.format(low)}–${wholeNumber.format(high)}`;
+}
+
+/** "Also sold, whatever the option price, if NIFTY rises to 25,961, near the analyst resistance 26,000–26,150." */
+function levelSaleText(
+  index: string,
+  side: OptionSide,
+  target: LevelTarget,
+  rule: { nearPct: number },
+): string {
+  const sellAt = wholeNumber.format(levelSellSpot(target, side, rule));
+  return (
+    `Also sold, whatever the option price, if ${index} ${side === 'CE' ? 'rises' : 'falls'} to ${sellAt}, ` +
+    `near the analyst ${target.kind} ${rangeText(target.low, target.high)}.`
   );
 }
 
 /** "resistance 26,000–26,150 (last week's analyst lists)" or "support 25,900 (…)". */
 function zoneText(zone: Zone): string {
-  const range =
-    zone.low === zone.high
-      ? wholeNumber.format(zone.low)
-      : `${wholeNumber.format(zone.low)}–${wholeNumber.format(zone.high)}`;
+  const range = rangeText(zone.low, zone.high);
   const from =
     zone.from === 'analyst'
       ? "last week's analyst lists"
@@ -753,6 +782,14 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
   },
   'target-reached': (p, position) =>
     `the option reached our ₹${p.takeProfitInr} profit target at ${formatInr(position.entryPrice + p.takeProfitInr)}`,
+  'analyst-level': (_, position) => {
+    const target = position.levelTarget;
+    return target
+      ? `${position.index} reached the analyst ${target.kind} ${rangeText(target.low, target.high)} that lay ` +
+          `ahead when we bought, where ${position.side === 'CE' ? 'rises' : 'falls'} often stall, so the ` +
+          'trade was sold there as planned'
+      : `${position.index} reached the analyst level that lay ahead when we bought, so the trade was sold there as planned`;
+  },
   'vwap-cross': (p, position) =>
     `futures closed ${position.side === 'CE' ? 'below' : 'above'} the day's average traded price ` +
     `at one of the checks ${riderMarksText(p)}, so the day's move this trade was riding had turned`,

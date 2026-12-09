@@ -5,6 +5,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StrategyParams } from '../src/strategy/params.js';
+import type { AnalystLevels } from '../src/strategy/zoneReversal.js';
 
 vi.mock('../src/config.js', () => ({
   config: {
@@ -431,6 +432,7 @@ async function optionsAdvisorScenario(
   options: {
     params?: StrategyParams;
     siren?: { play: (kind: 'BUY' | 'EXIT') => Promise<number> };
+    analystLevels?: AnalystLevels;
   } = {},
 ) {
   const { LlmTradeAdvisorService } = await import('../src/llm/LlmTradeAdvisorService.js');
@@ -542,6 +544,7 @@ async function optionsAdvisorScenario(
     logger,
     ...(options.params ? { params: options.params } : {}),
     ...(options.siren ? { siren: options.siren } : {}),
+    ...(options.analystLevels ? { analystLevels: options.analystLevels } : {}),
   });
   return {
     advisor,
@@ -1450,6 +1453,203 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       expect(buy).toMatchObject({ action: 'BUY', symbol: BOUGHT });
       expect(buy?.tuuid).toMatch(UUID);
       expect(buy?.tuuid).not.toBe(tuuid);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('LlmTradeAdvisorService analyst-level sale of bot trades (2026-12-09)', () => {
+  // The week of 2026-10-19: a resistance zone at 25,100–25,200, above the 25,000 spot. Within
+  // 0.15% of 25,100 starts at 25,062.35.
+  const levels: AnalystLevels = {
+    '2026-10-19': {
+      source: 'test levels',
+      resistance: [[25_100, 25_200]],
+      support: [[24_600, 24_700]],
+    },
+  };
+  type LevelRow = StoredRow & {
+    rationale?: string;
+    marketSnapshot: StoredRow['marketSnapshot'] & {
+      entry?: { setup?: string; levelTarget?: object };
+    };
+  };
+  const rows = () => storedRows() as LevelRow[];
+
+  beforeEach(() => {
+    createMany.mockClear();
+    findFirst.mockReset().mockResolvedValue(null);
+    findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('notes the zone at the BUY and sells there at a review, even with the profit lock armed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const { advisor, setBoughtPrice, setNiftySpot } = await optionsAdvisorScenario({
+        analystLevels: levels,
+      });
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      const [buy] = rows();
+      expect(buy).toMatchObject({ action: 'BUY', symbol: BOUGHT });
+      expect(buy?.marketSnapshot.entry?.levelTarget).toEqual({
+        kind: 'resistance',
+        low: 25_100,
+        high: 25_200,
+        price: 25_100,
+      });
+      expect(buy?.rationale).toContain(
+        'Also sold, whatever the option price, if NIFTY rises to 25,062, near the analyst resistance 25,100–25,200.',
+      );
+      // A long trend-day note is shortened before the level sentence, never the sentence itself.
+      expect(buy?.rationale?.length).toBeLessThanOrEqual(1_200);
+      expect(buy?.rationale?.endsWith('25,100–25,200.')).toBe(true);
+      const entry = Number(buy?.buyPrice);
+
+      // ₹12 up (the profit lock has armed) and NIFTY not yet within 0.15% of 25,100: HOLD.
+      setBoughtPrice(entry + 12);
+      setNiftySpot(25_055);
+      vi.setSystemTime(ist('2026-10-21', '10:31'));
+      await advisor.runDecisionCycle();
+      expect(rows()[1]).toMatchObject({ action: 'HOLD' });
+
+      // NIFTY at 25,070: sold for the level, not the profit lock.
+      setNiftySpot(25_070);
+      vi.setSystemTime(ist('2026-10-21', '10:32'));
+      await advisor.runDecisionCycle();
+      const exit = rows()[2];
+      expect(exit).toMatchObject({
+        action: 'EXIT',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { trigger: 'cycle', exit: { reason: 'analyst-level' } },
+      });
+      expect(Number(exit?.sellPrice)).toBeGreaterThan(entry + 11);
+      expect(exit?.rationale).toContain(
+        'NIFTY reached the analyst resistance 25,100–25,200 that lay ahead when we bought, where rises often stall, so the trade was sold there as planned.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('watches the level every 15 seconds between reviews', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    const advance = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    let stop: (() => unknown) | undefined;
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const { advisor, setNiftySpot } = await optionsAdvisorScenario({ analystLevels: levels });
+      stop = () => advisor.stop();
+      await advisor.startDecisionLoop(['NIFTY']);
+      expect(rows().map((row) => row.action)).toEqual(['BUY']);
+
+      setNiftySpot(25_055);
+      await advance(15_000);
+      expect(rows().map((row) => row.action)).toEqual(['BUY']);
+
+      setNiftySpot(25_070);
+      await advance(15_000);
+      expect(rows()[1]).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { trigger: 'monitor', exit: { reason: 'analyst-level' } },
+      });
+    } finally {
+      stop?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the level of a trade restored after a restart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const first = await optionsAdvisorScenario({ analystLevels: levels });
+      await first.advisor.startDecisionLoop(['NIFTY']);
+      first.advisor.stop();
+      const [buy] = rows();
+      expect(buy?.marketSnapshot.entry?.levelTarget).toBeDefined();
+      findFirst
+        .mockResolvedValueOnce({
+          symbol: buy?.symbol,
+          action: 'BUY',
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          decidedAt: ist('2026-10-21', '10:30'),
+          currentPrice: Number(buy?.buyPrice),
+          tuuid: buy?.tuuid,
+        })
+        .mockResolvedValueOnce({
+          asOf: ist('2026-10-21', '10:30'),
+          decidedAt: ist('2026-10-21', '10:30'),
+          buyPrice: Number(buy?.buyPrice),
+          instrumentToken: buy?.instrumentToken,
+          marketSnapshot: buy?.marketSnapshot,
+          tuuid: buy?.tuuid,
+        });
+      // The new start has no levels of its own: the zone comes from the stored BUY.
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:35').getTime() + 20_000));
+      const second = await optionsAdvisorScenario();
+      second.setNiftySpot(25_070);
+      await second.advisor.startDecisionLoop(['NIFTY']);
+      second.advisor.stop();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { exit: { reason: 'analyst-level' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is off with analystLevelExit null: no zone noted, no level sale', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const { advisor, setNiftySpot } = await optionsAdvisorScenario({
+        analystLevels: levels,
+        params: { ...DEFAULT_STRATEGY, analystLevelExit: null },
+      });
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      const [buy] = rows();
+      expect(buy).toMatchObject({ action: 'BUY' });
+      expect(buy?.marketSnapshot.entry?.levelTarget).toBeUndefined();
+      expect(buy?.rationale).not.toContain('Also sold, whatever the option price');
+      setNiftySpot(25_070);
+      vi.setSystemTime(ist('2026-10-21', '10:31'));
+      await advisor.runDecisionCycle();
+      expect(rows()[1]).toMatchObject({ action: 'HOLD' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never sells a VWAP rider trade at a level', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
+      const { advisor, setNiftyOpen, setNiftySpot } = await optionsAdvisorScenario({
+        analystLevels: levels,
+        params: { ...DEFAULT_STRATEGY, rider: { ...DEFAULT_STRATEGY.rider, enabled: true } },
+      });
+      setNiftyOpen(25_050);
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      const [buy] = rows();
+      expect(buy?.marketSnapshot.entry?.setup).toBe('vwap-rider');
+      expect(buy?.marketSnapshot.entry?.levelTarget).toBeUndefined();
+      setNiftySpot(25_070);
+      vi.setSystemTime(ist('2026-10-21', '10:01'));
+      await advisor.runDecisionCycle();
+      expect(rows()[1]).toMatchObject({ action: 'HOLD' });
     } finally {
       vi.useRealTimers();
     }

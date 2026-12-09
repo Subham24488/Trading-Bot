@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 
+import {
+  analystLevelReached,
+  analystLevelTarget,
+  levelSellSpot,
+} from '../src/strategy/analystLevelExit.js';
 import { readChart, type ChartPlan, type ChartRead } from '../src/strategy/chart.js';
 import { msUntilNextCycle } from '../src/strategy/clock.js';
 import type { ChainQuote, ContractCandidate } from '../src/strategy/contracts.js';
@@ -16,7 +21,7 @@ import {
   type DayStats,
   type OpenPosition,
 } from '../src/strategy/decisionEngine.js';
-import { completedBars, ema, rsi } from '../src/strategy/indicators.js';
+import { completedBars, ema, rsi, type OptionSide } from '../src/strategy/indicators.js';
 import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js';
 import {
   describeBuy,
@@ -2194,5 +2199,137 @@ describe('zone reversals while the 15-minute trend is flat (2026-12-09)', () => 
     expect(
       describeZoneSkip({ action: 'SKIP', reason: 'trend-not-flat', zones: [] }, 'NIFTY'),
     ).toBeNull();
+  });
+});
+
+describe('selling bot trades at the analyst levels (2026-12-09)', () => {
+  const week: WeekLevels = {
+    source: 'Choice Broking weekly, 5 Dec 2026',
+    resistance: [
+      [26_000, 26_150],
+      [26_400, 26_500],
+    ],
+    support: [[25_000, 25_300]],
+  };
+  const rule = { nearPct: 0.15 };
+  const target = (side: OptionSide, spot: number, levels: WeekLevels | null = week) =>
+    analystLevelTarget({ side, spot, week: levels }, rule);
+
+  it('notes the nearest zone ahead at the buy: its low edge for a call, its high edge for a put', () => {
+    expect(target('CE', 25_500)).toEqual({
+      kind: 'resistance',
+      low: 26_000,
+      high: 26_150,
+      price: 26_000,
+    });
+    expect(target('PE', 25_500)).toEqual({
+      kind: 'support',
+      low: 25_000,
+      high: 25_300,
+      price: 25_300,
+    });
+  });
+
+  it('skips a zone the index has already reached at the buy', () => {
+    // 0.15% of 26,000 is 39 points: from about 25,961 the first zone counts as reached.
+    expect(target('CE', 25_955)).toMatchObject({ low: 26_000 });
+    expect(target('CE', 25_965)).toMatchObject({ low: 26_400 });
+    // Inside the first zone, the next one up is the level.
+    expect(target('CE', 26_050)).toMatchObject({ low: 26_400 });
+    // Past every zone, or no levels for the week: nothing to sell at.
+    expect(target('CE', 26_600)).toBeNull();
+    expect(target('PE', 24_900)).toBeNull();
+    expect(target('CE', 25_500, null)).toBeNull();
+    expect(analystLevelTarget({ side: 'CE', spot: null, week }, rule)).toBeNull();
+  });
+
+  it('counts a zone the index has broken through on the other side', () => {
+    // Under the support zone, a call meets it from below.
+    expect(target('CE', 24_800)).toMatchObject({ kind: 'support', price: 25_000 });
+    // Over every resistance zone, a put meets the top one from above.
+    expect(target('PE', 26_700)).toMatchObject({ kind: 'resistance', price: 26_500 });
+  });
+
+  it("sells once the index is within 0.15% of the level, on the trade's side", () => {
+    const up = target('CE', 25_500)!;
+    expect(levelSellSpot(up, 'CE', rule)).toBeCloseTo(25_961, 6);
+    expect(analystLevelReached(up, 'CE', 25_955, rule)).toBe(false);
+    expect(analystLevelReached(up, 'CE', 25_962, rule)).toBe(true);
+    expect(analystLevelReached(up, 'CE', 26_200, rule)).toBe(true);
+    expect(analystLevelReached(up, 'CE', null, rule)).toBe(false);
+    const down = target('PE', 25_500)!;
+    expect(levelSellSpot(down, 'PE', rule)).toBeCloseTo(25_337.95, 6);
+    expect(analystLevelReached(down, 'PE', 25_340, rule)).toBe(false);
+    expect(analystLevelReached(down, 'PE', 25_337, rule)).toBe(true);
+  });
+
+  it('explains the level on the BUY and the sale on the EXIT in plain words', () => {
+    const now = ist('2026-12-08', '10:30');
+    const levelTarget = target('CE', 25_500)!;
+    const call: ContractCandidate = {
+      symbol: 'NIFTY26D1525500CE',
+      index: 'NIFTY',
+      side: 'CE',
+      strike: 25_500,
+      expiry: '2026-12-15',
+      token: 1,
+      lotSize: 65,
+      ltp: 150,
+      bid: 149.9,
+      ask: 150.1,
+      spreadPct: 0.13,
+      oi: 5_000_000,
+      volume: 50_000,
+      delta: 0.45,
+      ivToHv: 1.05,
+      stepsFromAtm: 0,
+      moneyness: 'at the money',
+      feeInr: 66,
+      plan: null,
+      rank: 1,
+    };
+    const buy = describeBuy({
+      now,
+      candidate: call,
+      fillPrice: 150.1,
+      reading: reading({ spot: 25_500 }),
+      candidateCount: 2,
+      params: current,
+      levelTarget,
+    });
+    expect(buy).not.toMatch(JARGON);
+    expect(buy).toContain(
+      'Also sold, whatever the option price, if NIFTY rises to 25,961, near the analyst resistance 26,000–26,150.',
+    );
+    const position: OpenPosition = {
+      symbol: call.symbol,
+      index: 'NIFTY',
+      side: 'CE',
+      strike: 25_500,
+      expiry: '2026-12-15',
+      token: 1,
+      entryPrice: 150.1,
+      enteredAt: now,
+      peakPrice: 175,
+      troughPrice: 148,
+      lotSize: 65,
+      entryDelta: 0.45,
+      entrySpot: 25_500,
+      stopSpot: null,
+      premiumStop: 140.1,
+      levelTarget,
+    };
+    const exit = describeExit({
+      now: ist('2026-12-08', '11:10'),
+      position,
+      exitPrice: 172,
+      reason: 'analyst-level',
+      netPnlInr: 1_350,
+      params: current,
+    });
+    expect(exit).not.toMatch(JARGON);
+    expect(exit).toContain(
+      'Reason: NIFTY reached the analyst resistance 26,000–26,150 that lay ahead when we bought, where rises often stall, so the trade was sold there as planned.',
+    );
   });
 });

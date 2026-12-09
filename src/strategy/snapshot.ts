@@ -151,6 +151,15 @@ export const decisionSnapshotSchema = z.object({
           pattern: z.string(),
         })
         .optional(),
+      /** Bot BUY (analystLevelExit.ts): the analyst zone ahead, where the trade is sold. */
+      levelTarget: z
+        .object({
+          kind: z.enum(['support', 'resistance']),
+          low: z.number(),
+          high: z.number(),
+          price: z.number(),
+        })
+        .optional(),
     })
     .optional(),
   position: z

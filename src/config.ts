@@ -46,7 +46,8 @@ const environmentSchema = z
     KITE_INDEX_UNDERLYINGS_PATH: z.string().min(1).default('data/kite-index-underlyings.json'),
     STRATEGY_LEDGER_PATH: z.string().min(1).default('data/strategy-enhancements.json'),
     // Last week's major support and resistance from the weekend analyst lists, used by zone
-    // reversals (src/strategy/zoneReversal.ts). Update it each weekend.
+    // reversals (src/strategy/zoneReversal.ts) and to sell bot trades at the levels
+    // (src/strategy/analystLevelExit.ts). Update it each weekend.
     ANALYST_LEVELS_PATH: z.string().min(1).default('data/analyst-levels.json'),
     // VWAP rider (src/strategy/vwapRider.ts): off unless 'true'; in live mode it also needs
     // RIDER_LIVE='true'.

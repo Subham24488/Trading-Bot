@@ -1,10 +1,15 @@
-# Zone reversals
+# Zone reversals and the analyst-level sale
+
+Two uses of the weekly analyst levels: an entry for sideways markets (below), and selling bot
+trades at the levels ([Analyst-level sale](#analyst-level-sale-bot-trades-only)).
+
+## Zone reversals
 
 A bot entry for sideways markets. Code: [src/strategy/zoneReversal.ts](../src/strategy/zoneReversal.ts);
 setting: `zoneReversal` in [src/strategy/params.ts](../src/strategy/params.ts); levels:
 [data/analyst-levels.json](../data/analyst-levels.json).
 
-## Rules
+### Rules
 
 - **When:** only when the bot's own entry check skipped for one reason, that the 15-minute trend
   is flat. The entry times (9:30–13:25, break 11:00–11:29), the 3-trade and 3-loss limits and
@@ -25,6 +30,30 @@ setting: `zoneReversal` in [src/strategy/params.ts](../src/strategy/params.ts); 
   sentence.
 - **Off:** `zoneReversal: null` in `DEFAULT_STRATEGY`.
 
+## Analyst-level sale (bot trades only)
+
+Code: [src/strategy/analystLevelExit.ts](../src/strategy/analystLevelExit.ts); setting:
+`analystLevelExit` in [src/strategy/params.ts](../src/strategy/params.ts).
+
+- **At the buy:** the bot notes the nearest analyst zone ahead of NIFTY: the next zone above for
+  a call (its lower edge), the next zone below for a put (its upper edge). A zone NIFTY is
+  already at or inside (within 0.15%) is skipped, and the next one is used. With no zone ahead
+  (or no levels for the week) there is no level sale.
+- **The sale:** once NIFTY is within 0.15% of that edge (`analystLevelExit.nearPct`), the trade
+  is sold at the bid, whatever the option price and even after the profit lock has armed. It is
+  checked every 15 seconds and at every 5-minute review, after the stop-loss order.
+- **Records:** the BUY says "Also sold, whatever the option price, if NIFTY rises to …, near the
+  analyst resistance …" and carries `entry.levelTarget`; the EXIT reason is `analyst-level`. A
+  trade restored after a restart keeps its zone.
+- **VWAP rider:** not affected; its trades are never sold at a level.
+- **Off:** `analystLevelExit: null` in `DEFAULT_STRATEGY`.
+
+Backtest (55 sessions, 2026-12-09): rider on +₹131,972 vs +₹127,472; rider off +₹53,745 vs
++₹46,393. It sold 6 trades, all winners; 4 days better, 1 worse (1 Dec −₹330). Most of the gain
+is 2 days (15 and 30 Oct), where the early sale changed the next trades. NIFTY came within 0.15%
+of a zone on 29 of 55 days, but a bot trade was rarely open towards it. Report:
+History/live-days/BOT-LEVEL-EXIT-STOP15.md.
+
 ## Weekly update (each weekend)
 
 Add the coming week to `data/analyst-levels.json`, keyed by its Monday. Each level is
@@ -35,9 +64,9 @@ Add the coming week to `data/analyst-levels.json`, keyed by its Monday. Each lev
 ```
 
 The file is read once a day. With no entry for the week, or a broken file (a warning is
-logged), only the open-interest zones are used.
+logged), zone reversals use only the open-interest zones and no trade is sold at a level.
 
-## Backtest (55 sessions, Sep–Dec 2026, real option prices, after charges)
+## Zone reversal backtest (55 sessions, Sep–Dec 2026, real option prices, after charges)
 
 | | Total | Bot | Max drawdown |
 |---|---|---|---|

@@ -1,5 +1,6 @@
 import type { IndexOptionName } from '../instruments/kiteIndexUnderlyings.js';
 import type { IntradayBar } from '../universe/types.js';
+import type { LevelTarget } from './analystLevelExit.js';
 import { istClock, minutesBetween } from './clock.js';
 import { TICK } from './contracts.js';
 import { pctChange, type OptionSide } from './indicators.js';
@@ -57,6 +58,8 @@ export const EXIT_REASONS = [
   'target-reached',
   // VWAP rider (vwapRider.ts): the future closed on the wrong side of VWAP at a half-hour mark.
   'vwap-cross',
+  // Bot trades (analystLevelExit.ts): the index reached the analyst zone noted at the buy.
+  'analyst-level',
 ] as const;
 
 export type ExitReason = (typeof EXIT_REASONS)[number];
@@ -118,6 +121,8 @@ export type OpenPosition = {
   riderStrongDay?: boolean;
   /** Lots bought; absent means 1 (`lotSize` already holds the units). */
   lots?: number;
+  /** Bot trades: the analyst zone ahead at the buy, where the trade is sold. Absent: none. */
+  levelTarget?: LevelTarget;
 };
 
 export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {

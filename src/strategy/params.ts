@@ -161,6 +161,12 @@ export type StrategyParams = {
    * null turns zone trades off.
    */
   zoneReversal: { nearPct: number } | null;
+  /**
+   * Selling a bot trade at the analyst levels (analystLevelExit.ts): at the buy the bot notes the
+   * nearest analyst zone ahead (above for a call, below for a put) and sells once the index is
+   * within `nearPct` of it. VWAP rider trades are not affected. null turns it off.
+   */
+  analystLevelExit: { nearPct: number } | null;
   /** On an expiry day, no new trade after this minute; null lets expiry days trade like others. */
   expiryDayLastEntryMinute: number | null;
   /**
@@ -286,6 +292,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // 55-session backtest (2026-12-08, rider on): zone trades while the 15-minute trend is flat made
   // +₹127,472 against +₹123,469; 7 trades, 4 won. Zones on every day, against the trend, lost.
   zoneReversal: { nearPct: 0.15 },
+  // 55-session backtest (2026-12-09): selling bot trades at the analyst levels made +₹131,972
+  // against +₹127,472 with the rider on, +₹53,745 against +₹46,393 with it off. It sold 6 trades,
+  // all winners; most of the gain is 2 days (15 and 30 Oct).
+  analystLevelExit: { nearPct: 0.15 },
   // Off since 2026-11-23 (was 13:30): expiry days trade until the usual last entry time.
   expiryDayLastEntryMinute: null,
   // 39-day backtest: skipping a contract's last two sessions made +₹1,480 on weekly prices.

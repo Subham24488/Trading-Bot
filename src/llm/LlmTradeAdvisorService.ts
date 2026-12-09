@@ -160,6 +160,7 @@ import {
   type WeekLevels,
   type Zone,
 } from '../strategy/zoneReversal.js';
+import { analystLevelReached, analystLevelTarget } from '../strategy/analystLevelExit.js';
 import { estimateOptionsRoundTripCost } from './optionTradeCosts.js';
 
 /** Read-only Kite access; order placement is deliberately not part of this type. */
@@ -1458,6 +1459,18 @@ export class LlmTradeAdvisorService {
     if (sold !== null) {
       return sold;
     }
+    if (this.atAnalystLevel(position, view.spots[position.index])) {
+      return this.storeExit({
+        position,
+        quote,
+        reason: 'analyst-level',
+        now,
+        trigger: 'cycle',
+        spots: view.spots,
+        view,
+        readings,
+      });
+    }
     const price = this.trackPrice(position, quote);
     const reading = readings.find((item) => item.index === position.index) ?? null;
     if (!isRiderTrade(position)) {
@@ -1528,6 +1541,20 @@ export class LlmTradeAdvisorService {
     return stored;
   }
 
+  /**
+   * A bot trade is sold once the index reaches the analyst zone noted at its buy
+   * (analystLevelExit.ts), even after its profit lock has armed. Never a VWAP rider trade.
+   */
+  private atAnalystLevel(position: OpenTrade, spot: number | undefined): boolean {
+    const rule = this.params.analystLevelExit;
+    return (
+      !isRiderTrade(position) &&
+      rule !== null &&
+      position.levelTarget !== undefined &&
+      analystLevelReached(position.levelTarget, position.side, spot ?? null, rule)
+    );
+  }
+
   /** The exit rules of the setup that bought the trade: the VWAP rider's, or the bot's own. */
   private exitCheck(input: {
     now: Date;
@@ -1592,9 +1619,13 @@ export class LlmTradeAdvisorService {
     // A position from an earlier day is sold at once; today's prices must not move its best/worst.
     const stale = istClock(position.enteredAt).ymd < istClock(now).ymd;
     if (trigger === 'monitor') {
-      // Between full reviews only the stop-loss order is watched. The best price (and so the
-      // ratchet) moves only at the reviews, so small dips between them do not sell the trade.
-      await this.checkStopOrderNow({ position, quote, now, trigger, spots });
+      // Between full reviews only the stop-loss order and a bot trade's analyst level are
+      // watched. The best price (and so the ratchet) moves only at the reviews, so small dips
+      // between them do not sell the trade.
+      const sold = await this.checkStopOrderNow({ position, quote, now, trigger, spots });
+      if (sold === null && this.atAnalystLevel(position, spots[position.index])) {
+        await this.storeExit({ position, quote, reason: 'analyst-level', now, trigger, spots });
+      }
       return;
     }
     const price = stale ? null : this.trackPrice(position, quote);
@@ -1735,6 +1766,8 @@ export class LlmTradeAdvisorService {
       setup: buySnapshot?.entry?.setup ?? bought?.setup ?? 'bot',
       ...(buySnapshot?.entry?.riderStrongDay ? { riderStrongDay: true } : {}),
       ...(boughtLots > 1 ? { lots: boughtLots } : {}),
+      // A bot trade keeps the analyst zone where it is sold.
+      ...(buySnapshot?.entry?.levelTarget ? { levelTarget: buySnapshot.entry.levelTarget } : {}),
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
@@ -1826,6 +1859,15 @@ export class LlmTradeAdvisorService {
     // A strong-day rider trade is bought with `rider.strongDayLots` lots; everything else with 1.
     const lots = rider ? riderLots(input.riderStrongDay === true, this.params) : 1;
     const quantity = candidate.lotSize * lots;
+    const entrySpot = input.view.spots[candidate.index] ?? input.reading.spot ?? null;
+    // A bot trade notes the analyst zone ahead, where it is sold; the rider keeps its own exits.
+    const levelTarget =
+      rider || this.params.analystLevelExit === null
+        ? null
+        : analystLevelTarget(
+            { side: candidate.side, spot: entrySpot, week: this.weekLevels(input.view.todayYmd) },
+            this.params.analystLevelExit,
+          );
     const feeInr =
       lots === 1
         ? candidate.feeInr
@@ -1849,13 +1891,14 @@ export class LlmTradeAdvisorService {
       // Units bought: lots × the exchange lot size. P&L and charges use it as the quantity.
       lotSize: quantity,
       entryDelta: candidate.delta,
-      entrySpot: input.view.spots[candidate.index] ?? input.reading.spot ?? null,
+      entrySpot,
       // A rider trade has no chart stop and a fixed stop on the option price.
       stopSpot: rider ? null : (candidate.plan?.stopSpot ?? null),
       premiumStop: riderStop ?? candidate.plan?.premiumStop ?? null,
       setup,
       ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
       ...(lots > 1 ? { lots } : {}),
+      ...(levelTarget ? { levelTarget } : {}),
       // The stop-loss order is placed the moment the buy fills.
       stopCheckedFrom: input.now,
       stopTriggeredAt: null,
@@ -1891,6 +1934,7 @@ export class LlmTradeAdvisorService {
             candidateCount: input.candidates.length,
             params: this.params,
             ...(input.zone ? { zone: input.zone } : {}),
+            ...(levelTarget ? { levelTarget } : {}),
           });
     const meta: DecisionMeta = {
       confidence: Math.abs(input.reading.score) / SIGNAL_NAMES.length,
@@ -1935,6 +1979,7 @@ export class LlmTradeAdvisorService {
             setup,
             ...(rider ? { riderStrongDay: input.riderStrongDay === true, lots } : {}),
             ...(input.zone ? { zone: { ...input.zone.zone, pattern: input.zone.pattern } } : {}),
+            ...(levelTarget ? { levelTarget } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: feeInr, lotSize: quantity },
@@ -1969,6 +2014,9 @@ export class LlmTradeAdvisorService {
         : {}),
       ...(riderStop !== null
         ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true, lots }
+        : {}),
+      ...(levelTarget
+        ? { analystLevel: `${levelTarget.kind} ${levelTarget.low}–${levelTarget.high}` }
         : {}),
       score: input.reading.score,
       ...(plan
