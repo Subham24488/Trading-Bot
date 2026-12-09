@@ -266,8 +266,15 @@ export type StrategyParams = {
   strikeBand: number;
   minDelta: number;
   maxDelta: number;
-  /** Contracts are ranked by how close their delta is to this. */
+  /** Contracts are ranked by how close their delta is to this (when `botTargetPremium` is null). */
   targetDelta: number;
+  /**
+   * The bot buys the option whose price is nearest this ₹ amount, from any strike it sees, as
+   * the VWAP rider does; `strikeBand`, `minDelta` and `maxDelta` are then not used. The bot's
+   * other checks (fees, room for the profit lock), its ₹ stop and its exits stay the same.
+   * null: the strike closest to `targetDelta`, within `strikeBand` and the delta band.
+   */
+  botTargetPremium: number | null;
   maxIvToHv: number;
   maxSpreadPct: number;
   minPremium: number;
@@ -369,6 +376,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   maxDelta: 0.65,
   // One strike out of the money: a ₹10 stop leaves ~25 index points instead of ~20 at 0.5.
   targetDelta: 0.4,
+  // User, 2026-12-09: the bot also buys the option nearest ₹300. 55-session backtest: +₹122,580
+  // against +₹131,972 (delta 0.40) with the rider on, +₹47,146 against +₹53,745 with it off.
+  // Most of that gap is on History days, which replay contracts weeks from expiry; on the 11
+  // live-recorded days (real weekly options) it was about even (−₹50 on, +₹959 off).
+  botTargetPremium: 300,
   // 45-session backtest (2026-11-23): 1.8 made +₹35,626 against +₹29,627 at 1.4. On sharp falls
   // put prices swell to 1.4–1.8× normal swings, and 1.4 skipped those puts; 1.8 still skips the
   // most overpriced.

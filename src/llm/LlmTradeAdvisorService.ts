@@ -1209,7 +1209,8 @@ export class LlmTradeAdvisorService {
       });
     }
 
-    // Candidates are ranked best first: the top one is the strike closest to `targetDelta`.
+    // Candidates are ranked best first: the top one is priced nearest `botTargetPremium` (₹300),
+    // or with that off the strike closest to `targetDelta`.
     return this.storeBuy({ view, readings, now, reading: entry.reading, candidates });
   }
 
@@ -1965,7 +1966,9 @@ export class LlmTradeAdvisorService {
               ? `VWAP rider: the ask nearest ₹${this.params.rider.targetPremium} of ${input.candidates.length}.`
               : onlyOne
                 ? 'Only one contract passed the checks.'
-                : `Top-ranked of ${input.candidates.length}: the strike closest to delta ${this.params.targetDelta}.`,
+                : this.params.botTargetPremium !== null
+                  ? `Top-ranked of ${input.candidates.length}: the ask nearest ₹${this.params.botTargetPremium}.`
+                  : `Top-ranked of ${input.candidates.length}: the strike closest to delta ${this.params.targetDelta}.`,
             candidates: input.candidates.map((item) => ({
               symbol: item.symbol,
               strike: item.strike,

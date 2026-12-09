@@ -23,8 +23,9 @@ setting: `zoneReversal` in [src/strategy/params.ts](../src/strategy/params.ts); 
   - last week's major levels from the weekend analyst lists, in `data/analyst-levels.json`;
   - today's biggest open-interest build-up: the call strike with the largest rise at or above
     the price is resistance; the put strike with the largest rise at or below it is support.
-- **Contract, stop and exits:** the bot's own: 1 lot, strike closest to delta 0.40, ₹10 stop,
-  profit lock, chart stop, and the trend-reversal exit if the 15-minute trend turns against it.
+- **Contract, stop and exits:** the bot's own: 1 lot, the option priced nearest ₹300
+  (`botTargetPremium`), ₹10 stop, profit lock, chart stop, and the trend-reversal exit if the
+  15-minute trend turns against it.
 - **Records:** a zone trade is a bot trade (`setup: 'bot'`). Its BUY says why in plain words
   and carries `entry.zone` in the snapshot. A SKIP on a flat trend ends with a "Zone check: …"
   sentence.

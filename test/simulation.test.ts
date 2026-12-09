@@ -242,8 +242,8 @@ function recordedDay(): MarketRecording {
 }
 
 const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
-/** The replayed day buys the top-ranked strike, closest to delta 0.40. */
-const BOUGHT = 'NIFTY26OCT25100CE';
+/** The replayed day buys the call priced nearest ₹300 (`botTargetPremium`, since 2026-12-09). */
+const BOUGHT = 'NIFTY26OCT24750CE';
 /** The AI model is not part of a replayed decision; any call to it fails the run. */
 const unusedLlm = () =>
   ({

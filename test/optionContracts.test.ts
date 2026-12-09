@@ -58,6 +58,8 @@ function candidatesFor(
 }
 
 const nearMoney = () => [24_900, 24_950, 25_000, 25_050, 25_100].map((strike) => callQuote(strike));
+/** The bot's pick before 2026-12-09: the strike closest to delta 0.40 within ±2 strikes. */
+const DELTA_PICK: StrategyParams = { ...DEFAULT_STRATEGY, botTargetPremium: null };
 
 describe('expiry and futures selection', () => {
   it('can skip a contract that expires today', () => {
@@ -251,8 +253,8 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
     atr: 15,
   };
 
-  it('ranks the strike with delta nearest 0.40 first: one strike out of the money', () => {
-    const { candidates } = candidatesFor(nearMoney(), DEFAULT_STRATEGY, plan);
+  it('with the ₹300 pick off, ranks the strike with delta nearest 0.40 first: one strike out of the money', () => {
+    const { candidates } = candidatesFor(nearMoney(), DELTA_PICK, plan);
     expect(candidates[0]).toMatchObject({
       symbol: 'NIFTY26OCT25100CE',
       moneyness: 'out of the money',
@@ -344,7 +346,9 @@ describe('VWAP rider contracts (rankBy premium)', () => {
     expect(gaps).toEqual([...gaps].sort((left, right) => left - right));
     // 24,700 is 6 strikes in the money, outside the bot's ±2 band, and still a candidate.
     expect(candidates.map((item) => item.strike)).toContain(24_700);
-    expect(candidatesFor(wide()).candidates.map((item) => item.strike)).not.toContain(24_700);
+    expect(candidatesFor(wide(), DELTA_PICK).candidates.map((item) => item.strike)).not.toContain(
+      24_700,
+    );
   });
 
   it('still rejects a wide spread or thin trading, and makes no chart plan', () => {
@@ -363,5 +367,75 @@ describe('VWAP rider contracts (rankBy premium)', () => {
     const { candidates } = byPremium(chain, plan);
     expect(candidates.map((item) => item.strike)).toEqual([24_950]);
     expect(candidates[0]?.plan).toBeNull();
+  });
+});
+
+describe("the bot's pick nearest ₹300 (2026-12-09)", () => {
+  const plan: TradePlanInput = {
+    stopSpot: 24_980,
+    targetSpot: 25_080,
+    riskPoints: 20,
+    rewardPoints: 80,
+    atr: 15,
+  };
+  // Calls from 6 strikes in the money to 6 out; 24,800 CE costs about ₹292.
+  const wide = () =>
+    [24_700, 24_800, 24_850, 24_900, 25_000, 25_100, 25_300].map((strike) => callQuote(strike));
+
+  it('buys the option priced nearest ₹300, even outside ±2 strikes and the delta range', () => {
+    expect(DEFAULT_STRATEGY.botTargetPremium).toBe(300);
+    const { candidates } = candidatesFor(wide(), DEFAULT_STRATEGY, plan);
+    expect(candidates[0]).toMatchObject({
+      symbol: 'NIFTY26OCT24800CE',
+      moneyness: 'in the money',
+      rank: 1,
+    });
+    expect(candidates[0]!.stepsFromAtm).toBe(-4);
+    const gaps = candidates.map((item) => Math.abs(item.ask - 300));
+    expect(gaps).toEqual([...gaps].sort((left, right) => left - right));
+    // The delta pick would have bought 25,100 CE, one strike out of the money, at about ₹120.
+    expect(candidatesFor(wide(), DELTA_PICK, plan).candidates[0]?.symbol).toBe('NIFTY26OCT25100CE');
+  });
+
+  it('keeps the ₹10 stop and the profit-lock room check, unlike the rider', () => {
+    const { candidates } = candidatesFor(wide(), DEFAULT_STRATEGY, plan);
+    expect(candidates[0]?.plan).toMatchObject({ riskPerUnit: 10 });
+    // A dead market: 3-point swings cannot give the ₹10 lock, so the bot buys nothing; the rider
+    // has no such check.
+    const quiet = { ...plan, atr: 3 };
+    const bot = candidatesFor(wide(), DEFAULT_STRATEGY, quiet);
+    expect(bot.candidates).toEqual([]);
+    expect(bot.rejected.every((item) => item.code === 'target-out-of-reach')).toBe(true);
+    const rider = buildCandidates(
+      {
+        chain: wide(),
+        index: 'NIFTY',
+        side: 'CE',
+        spot: 25_000,
+        step: 50,
+        todayYmd: '2026-10-21',
+        indexDaily: [],
+        rankBy: 'premium',
+        plan: quiet,
+      },
+      DEFAULT_STRATEGY,
+    );
+    expect(rider.candidates.length).toBeGreaterThan(0);
+  });
+
+  it('still rejects a wide spread or thin trading before looking at the price', () => {
+    const chain = [
+      callQuote(24_800, { bid: 280, ask: 300 }),
+      callQuote(24_850, { oi: 100 }),
+      callQuote(24_900),
+    ];
+    const { candidates, rejected } = candidatesFor(chain, DEFAULT_STRATEGY, plan);
+    expect(candidates.map((item) => item.strike)).toEqual([24_900]);
+    expect(rejected).toEqual(
+      expect.arrayContaining([
+        { symbol: 'NIFTY26OCT24800CE', reason: 'gap between buy and sell prices is too wide' },
+        { symbol: 'NIFTY26OCT24850CE', reason: 'too little trading interest' },
+      ]),
+    );
   });
 });

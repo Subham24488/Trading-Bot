@@ -13,6 +13,7 @@ export const MOMENTUM_RULES: StrategyParams = {
   takeProfitInr: 0,
   profitStepInr: 0,
   targetDelta: 0.5,
+  botTargetPremium: null,
   dayProfitLockInr: 0,
   blockChasing: true,
 };

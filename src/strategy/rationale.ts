@@ -347,7 +347,9 @@ export function describeBuy(input: {
   const pick =
     input.candidateCount === 1
       ? 'It was the only option that passed our checks for price, trading costs and ease of trading.'
-      : `It was the best-ranked of ${input.candidateCount} options that passed our checks.`;
+      : params.botTargetPremium !== null
+        ? `It was the option priced nearest ${formatInr(params.botTargetPremium)} of the ${input.candidateCount} that passed our checks.`
+        : `It was the best-ranked of ${input.candidateCount} options that passed our checks.`;
   if (candidate.plan && chartPlan) {
     return finish(
       opening +

@@ -30,6 +30,9 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Contract:** the ask nearest ₹300 (`rider.targetPremium`; was ₹200 until 2026-12-07) that
   passes the price, spread, open-interest and IV checks
   (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
+  Since 2026-12-09 the bot also buys the option nearest ₹300 (`botTargetPremium`), but keeps
+  its fee target, profit-lock room check and ₹10 stop; `botTargetPremium: null` goes back to
+  the strike closest to delta 0.40.
 - **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an
   emergency stop-loss order 45% under the buy price (`rider.emergencyStopPct`) can sell it; the
   20% stop, the profit lock and the VWAP check wait. When the hold ends, the stop looks only at

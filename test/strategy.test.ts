@@ -1804,7 +1804,19 @@ describe('plain-English rationale', () => {
       params: current,
     });
     expect(hold).toContain('the stop-loss order sells if the option trades at ₹110.20');
-    expect(buy).toContain('It was the best-ranked of 3 options that passed our checks.');
+    expect(buy).toContain(
+      'It was the option priced nearest ₹300.00 of the 3 that passed our checks.',
+    );
+    // With the ₹300 pick off (`botTargetPremium: null`) the BUY keeps the earlier sentence.
+    const deltaBuy = describeBuy({
+      now,
+      candidate: { ...candidate, plan },
+      fillPrice: 120.2,
+      reading: reading({ chart: chartRead() }),
+      candidateCount: 3,
+      params: { ...current, botTargetPremium: null },
+    });
+    expect(deltaBuy).toContain('It was the best-ranked of 3 options that passed our checks.');
     expect(hold).not.toContain('takes profit');
     const armed = describeHold({
       position: { ...position, peakPrice: 137 },

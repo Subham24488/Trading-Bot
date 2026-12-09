@@ -420,7 +420,10 @@ function storedRows(): StoredRow[] {
 /** Biggest option open interest: resistance at 25,250 and support at 24,750, away from spot. */
 const WALL_KEYS = new Set(['NFO:NIFTY26OCT25250CE', 'NFO:NIFTY26OCT24750PE']);
 
-/** The strike the scenario buys: the top-ranked one, closest to delta 0.40. */
+/**
+ * The strike the scenario buys: the top-ranked one, closest to delta 0.40. These trade-flow tests
+ * keep that pick (`botTargetPremium: null`); the ₹300 pick has its own tests.
+ */
 const BOUGHT = 'NIFTY26OCT25100CE';
 
 /**
@@ -542,7 +545,7 @@ async function optionsAdvisorScenario(
       getDailyCandles: vi.fn().mockResolvedValue([]),
     } as never,
     logger,
-    ...(options.params ? { params: options.params } : {}),
+    params: options.params ?? { ...DEFAULT_STRATEGY, botTargetPremium: null },
     ...(options.siren ? { siren: options.siren } : {}),
     ...(options.analystLevels ? { analystLevels: options.analystLevels } : {}),
   });
@@ -1453,6 +1456,40 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
       expect(buy).toMatchObject({ action: 'BUY', symbol: BOUGHT });
       expect(buy?.tuuid).toMatch(UUID);
       expect(buy?.tuuid).not.toBe(tuuid);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("LlmTradeAdvisorService bot's option nearest ₹300 (2026-12-09)", () => {
+  beforeEach(() => {
+    createMany.mockClear();
+    findFirst.mockReset().mockResolvedValue(null);
+    findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('buys the call priced nearest ₹300 with the usual ₹10 stop, and says so', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const { advisor, optionPrice } = await optionsAdvisorScenario({ params: DEFAULT_STRATEGY });
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      const stored = storedRows().find((row) => row.action === 'BUY') as StoredRow & {
+        rationale: string;
+        buyPrice: string;
+        marketSnapshot: { entry: { pickerNote: string; plan: { premiumStop: number } } };
+      };
+      // 24,800 CE costs about ₹292, the nearest to ₹300; the delta pick bought 25,100 CE (₹120).
+      const ask = optionPrice('NIFTY26OCT24800CE') + 0.1;
+      expect(stored).toMatchObject({ symbol: 'NIFTY26OCT24800CE', buyPrice: ask.toFixed(4) });
+      expect(stored.marketSnapshot.entry.pickerNote).toMatch(/the ask nearest ₹300\.$/);
+      expect(stored.rationale).toContain('It was the option priced nearest ₹300.00 of the');
+      expect(stored.rationale).toContain('Bought 1 lot (65 units) of NIFTY 24,800 Call');
+      expect(ask - stored.marketSnapshot.entry.plan.premiumStop).toBeLessThanOrEqual(10 + 1e-9);
+      expect(ask - stored.marketSnapshot.entry.plan.premiumStop).toBeGreaterThan(9.95 - 1e-9);
+      expect(stored.rationale.length).toBeLessThanOrEqual(1200);
     } finally {
       vi.useRealTimers();
     }

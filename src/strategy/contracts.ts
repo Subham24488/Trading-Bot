@@ -213,10 +213,11 @@ function moneynessOf(side: OptionSide, strike: number, atm: number): Moneyness {
 }
 
 /**
- * Liquid, fairly priced contracts near the money for the side the rules chose,
- * best first: delta closest to `targetDelta`, then tightest spread, then deepest open interest.
- * With a chart `plan`, each contract also needs room for the ₹ profit lock and a loss at the
- * chart stop within the limit; those rejections carry a `code`.
+ * Liquid, fairly priced contracts for the side the rules chose, best first: price nearest
+ * `botTargetPremium` (cheaper first on a tie), or with it null the delta closest to
+ * `targetDelta` within the strike and delta bands; then tightest spread, then deepest open
+ * interest. With a chart `plan`, each contract also needs room for the ₹ profit lock and a loss
+ * at the chart stop within the limit; those rejections carry a `code`.
  */
 export function buildCandidates(
   input: {
@@ -229,10 +230,12 @@ export function buildCandidates(
     indexDaily: readonly DailyBar[];
     plan?: TradePlanInput;
     /**
-     * `delta` (the bot): strikes near `targetDelta` within `strikeBand`, the delta band and the
-     * fee target. `premium` (the VWAP rider): any strike, ranked by how close its ask is to
-     * `rider.targetPremium`; the price, spread, interest and IV checks still apply, the delta
-     * band, fee target and chart plan do not (the rider has its own stop and exits).
+     * `delta` (the bot): any strike, ranked by how close its ask is to `botTargetPremium`; with
+     * that null, strikes near `targetDelta` within `strikeBand` and the delta band. The fee
+     * target and chart plan apply either way. `premium` (the VWAP rider): any strike, ranked by
+     * how close its ask is to `rider.targetPremium`; the price, spread, interest and IV checks
+     * still apply, the delta band, fee target and chart plan do not (the rider has its own stop
+     * and exits).
      */
     rankBy?: 'delta' | 'premium';
   },
@@ -240,6 +243,9 @@ export function buildCandidates(
 ): { candidates: ContractCandidate[]; rejected: CandidateRejection[] } {
   const atm = atmStrike(input.spot, input.step);
   const byPremium = input.rankBy === 'premium';
+  // The ₹ price the pick should be nearest: the rider's, or the bot's; null ranks the bot by delta.
+  const nearPremium = byPremium ? params.rider.targetPremium : params.botTargetPremium;
+  const anyStrike = nearPremium !== null;
   const rejected: CandidateRejection[] = [];
   const accepted: Array<Omit<ContractCandidate, 'rank'>> = [];
 
@@ -248,7 +254,7 @@ export function buildCandidates(
       continue;
     }
     const stepsFromAtm = Math.round((row.strike - atm) / input.step);
-    if (!byPremium && Math.abs(stepsFromAtm) > params.strikeBand) {
+    if (!anyStrike && Math.abs(stepsFromAtm) > params.strikeBand) {
       continue;
     }
     const reject = (reason: string) => rejected.push({ symbol: row.symbol, reason });
@@ -284,7 +290,7 @@ export function buildCandidates(
     });
     if (
       greeks.absDelta === null ||
-      (!byPremium && (greeks.absDelta < params.minDelta || greeks.absDelta > params.maxDelta))
+      (!anyStrike && (greeks.absDelta < params.minDelta || greeks.absDelta > params.maxDelta))
     ) {
       reject('moves too little or too much with the index');
       continue;
@@ -345,13 +351,13 @@ export function buildCandidates(
   }
 
   const distance = (candidate: Omit<ContractCandidate, 'rank'>) =>
-    byPremium
-      ? Math.abs(candidate.ask - params.rider.targetPremium)
+    nearPremium !== null
+      ? Math.abs(candidate.ask - nearPremium)
       : Math.abs(candidate.delta - params.targetDelta);
   accepted.sort(
     (left, right) =>
       distance(left) - distance(right) ||
-      (byPremium ? left.ask - right.ask : 0) ||
+      (nearPremium !== null ? left.ask - right.ask : 0) ||
       left.spreadPct - right.spreadPct ||
       right.oi - left.oi,
   );
