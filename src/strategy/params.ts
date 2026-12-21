@@ -107,9 +107,16 @@ export type RiderParams = {
   /** Share of the best gain the rider's profit lock keeps (0.6 keeps 60%). */
   lockKeepFraction: number;
   /**
-   * Minutes after the buy when only the emergency stop below can sell a rider trade: no
-   * `stopLossPct` stop, profit lock or VWAP exit, so a sharp early swing does not shake it out.
-   * 0 turns the hold off.
+   * Selling a rider trade at the option wall (the strike with the most open interest: calls above
+   * for a call, puts below for a put). The wall is noted at the buy and read again at every
+   * 5-minute review, as it moves during the day; the trade is sold at the first review with the
+   * index within `nearPct` of the wall, also inside the minimum hold. null turns it off.
+   */
+  wallExit: { nearPct: number } | null;
+  /**
+   * Minutes after the buy when only the emergency stop below and the option wall above can sell a
+   * rider trade: no `stopLossPct` stop, profit lock or VWAP exit, so a sharp early swing does not
+   * shake it out. 0 turns the hold off.
    */
   minHoldMinutes: number;
   /** The emergency stop during the minimum hold, % below the buy price. */
@@ -457,6 +464,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // −₹33,000).
     lockFromInr: 50,
     lockKeepFraction: 0.6,
+    // Added on request (2026-12-21); it has cost money so far. 60-session replay (16 Sep – 18 Dec),
+    // rider + bot: +₹92,216 against +₹119,260 without; rider alone +₹76,224 against +₹97,021, 33
+    // of 49 won in both. A wall that moved nearer sold big runs early (6 Nov: +₹1,747 against
+    // +₹16,212). With the wall fixed at the buy: +₹115,326, rider alone +₹99,039.
+    wallExit: { nearPct: 0.15 },
     // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
     // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. A 5-minute
     // hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired (a −35% one did).

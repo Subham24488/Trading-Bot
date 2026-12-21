@@ -160,6 +160,8 @@ export const decisionSnapshotSchema = z.object({
           price: z.number(),
         })
         .optional(),
+      /** VWAP rider BUY: the option wall (a strike) ahead at the buy. */
+      wallTarget: z.number().optional(),
     })
     .optional(),
   position: z
@@ -188,6 +190,8 @@ export const decisionSnapshotSchema = z.object({
       setup: z.enum(TRADE_SETUPS).optional(),
       /** VWAP rider trade bought on a strong day: no VWAP exit. */
       riderStrongDay: z.boolean().optional(),
+      /** VWAP rider trade: the option wall at this review, where it is sold; null without one. */
+      wallTarget: nullableNumber.optional(),
     })
     .optional(),
   exit: z

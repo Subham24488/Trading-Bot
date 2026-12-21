@@ -33,14 +33,31 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   Since 2026-12-09 the bot also buys the option nearest ₹300 (`botTargetPremium`), but keeps
   its fee target, profit-lock room check and ₹10 stop; `botTargetPremium: null` goes back to
   the strike closest to delta 0.40.
+- **Option wall sale** (2026-12-21): the option wall is the strike with the most open interest:
+  the call wall for a call, the put wall for a put. The trade is sold at the bid at the first
+  5-minute review with NIFTY within 0.15% of that strike (`rider.wallExit.nearPct`), whatever the
+  option price, also inside the minimum hold; the stop-loss order is checked first.
+  - **The wall moves:** it is noted at the buy and read again at every 5-minute review. If it has
+    moved, the sell level moves with it, so a wall that moves to where NIFTY already is sells at
+    that review. It is not checked between reviews.
+  - **No wall:** a wall NIFTY was already at (within 0.15%) or past at the buy is not used. A new
+    one that appears later is.
+  - **Missing data:** if the wall cannot be read, or a strike's open interest is missing, the last
+    wall stays.
+  - **Records:** the BUY names the wall (`entry.wallTarget`); each HOLD names the current one, and
+    the one before when it has moved (`position.wallTarget`, also used after a restart); the EXIT
+    reason is `option-wall`.
+  - **Off:** `wallExit: null`.
+  - **Results:** it has cost money so far; see [Option wall sale: results](#option-wall-sale-results).
 - **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an
-  emergency stop-loss order 45% under the buy price (`rider.emergencyStopPct`) can sell it; the
+  emergency stop-loss order 45% under the buy price (`rider.emergencyStopPct`), or the option
+  wall above, can sell it; the
   20% stop, the profit lock and the VWAP check wait. When the hold ends, the stop looks only at
   prices from then on, so a dip inside the hold does not sell it later. `minHoldMinutes: 0` turns
   it off. 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 without; all of
   it from 4 Dec, when the RBI decision took the call 41% down at 10:05 and back by 10:09. A
   5-minute hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired.
-- **Exits after the hold, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
+- **Exits after the hold, first of:** the option wall above; the stop-loss order, 20% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
   the order is checked every 15 seconds, and a raised lock counts only for prices after the raise,
   also after a restart); the future closing on the wrong side of VWAP at :00 or
@@ -79,6 +96,22 @@ Limits: one short, trending window; most profit from a few days (6 Nov +₹13,51
 +₹10,177); the recorded options were 2–9 weeks from expiry, while live trades use the nearest
 weekly with at least 2 trading days left, so time decay will cost more; 10:00 was the best of 7
 check times tried.
+
+## Option wall sale: results
+
+Real option prices, 1 lot, after charges, 60 sessions: 16 Sep – 7 Dec and 14–18 Dec (2026-12-21).
+
+|                        | Rider + bot               | Rider alone             |
+| ---------------------- | ------------------------- | ----------------------- |
+| Without the wall sale  | +₹119,260 (65 of 122 won) | +₹97,021 (33 of 49 won) |
+| **Moving wall (now)**  | +₹92,216 (69 of 133 won)  | +₹76,224 (33 of 49 won) |
+| Wall fixed at the buy  | +₹115,326 (68 of 128 won) | +₹99,039 (33 of 49 won) |
+| Only moves further off | +₹109,937 (69 of 131 won) | +₹93,055 (33 of 49 won) |
+
+The moving wall helped in December (rider + bot +₹8,509 against +₹1,395) and cost in October
+(−₹15,352) and November (−₹18,336). The wall often moves nearer to the price, which sold the big
+runs early: 6 Nov (−₹14,465), 8 Oct (−₹4,748), 21 Oct (−₹4,188). Report:
+History/dec-analysis/RIDER-WALL-MOVING-2026-12-21.md.
 
 ## Paper trading and go/no-go
 

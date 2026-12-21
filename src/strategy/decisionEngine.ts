@@ -60,6 +60,8 @@ export const EXIT_REASONS = [
   'vwap-cross',
   // Bot trades (analystLevelExit.ts): the index reached the analyst zone noted at the buy.
   'analyst-level',
+  // VWAP rider (vwapRider.ts): the index reached the option wall.
+  'option-wall',
 ] as const;
 
 export type ExitReason = (typeof EXIT_REASONS)[number];
@@ -123,6 +125,11 @@ export type OpenPosition = {
   lots?: number;
   /** Bot trades: the analyst zone ahead at the buy, where the trade is sold. Absent: none. */
   levelTarget?: LevelTarget;
+  /**
+   * VWAP rider trades: the option wall (a strike) where the trade is sold, read again at every
+   * 5-minute review. null: no wall ahead for now. Absent: a bot trade, or `rider.wallExit` is off.
+   */
+  wallTarget?: number | null;
 };
 
 export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {

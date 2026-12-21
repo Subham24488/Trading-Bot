@@ -144,6 +144,9 @@ import {
   riderPremiumStop,
   riderStrongDayReasons,
   riderSwitch,
+  riderWallNow,
+  riderWallReached,
+  riderWallTarget,
   type RiderStrongDayReason,
 } from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
@@ -1473,6 +1476,21 @@ export class LlmTradeAdvisorService {
         readings,
       });
     }
+    const reading = readings.find((item) => item.index === position.index) ?? null;
+    const lastWall = position.wallTarget ?? null;
+    this.updateOptionWall(position, view, reading);
+    if (this.atOptionWall(position, view.spots[position.index])) {
+      return this.storeExit({
+        position,
+        quote,
+        reason: 'option-wall',
+        now,
+        trigger: 'cycle',
+        spots: view.spots,
+        view,
+        readings,
+      });
+    }
     const stopBefore = stopTriggerPrice(position, this.params, now);
     const price = this.trackPrice(position, quote);
     if (stopTriggerPrice(position, this.params, now) > stopBefore) {
@@ -1480,7 +1498,6 @@ export class LlmTradeAdvisorService {
       // checked against the old stop above; the candle still forming may show a low from before.
       position.stopCheckedFrom = now;
     }
-    const reading = readings.find((item) => item.index === position.index) ?? null;
     if (!isRiderTrade(position)) {
       this.trailStop(position, reading);
     }
@@ -1506,7 +1523,15 @@ export class LlmTradeAdvisorService {
     }
     const netPnlInr = this.netPnlInr(position, price);
     const rationale = isRiderTrade(position)
-      ? describeRiderHold({ position, price, netPnlInr, reading, params: this.params, now })
+      ? describeRiderHold({
+          position,
+          price,
+          netPnlInr,
+          reading,
+          params: this.params,
+          now,
+          lastWall,
+        })
       : describeHold({ position, price, netPnlInr, reading, params: this.params });
     const stored = await this.persist({
       asOf: now,
@@ -1545,6 +1570,7 @@ export class LlmTradeAdvisorService {
         ? this.profitLockPrice(position) !== null
         : position.peakPrice >= position.entryPrice + this.params.profitLockInr,
       profitLockPrice: this.profitLockPrice(position),
+      ...(position.wallTarget !== undefined ? { optionWall: position.wallTarget } : {}),
     });
     return stored;
   }
@@ -1561,6 +1587,33 @@ export class LlmTradeAdvisorService {
       position.levelTarget !== undefined &&
       analystLevelReached(position.levelTarget, position.side, spot ?? null, rule)
     );
+  }
+
+  /** Reads the option wall of an open VWAP rider trade again, as it moves during the day. */
+  private updateOptionWall(
+    position: OpenTrade,
+    view: MarketView,
+    reading: IndexReading | null,
+  ): void {
+    const data = view.indexes.find((item) => item.index === position.index);
+    if (!isRiderTrade(position) || this.params.rider.wallExit === null || !data || !reading) {
+      return;
+    }
+    const { callWall, putWall } = reading;
+    position.wallTarget = riderWallNow(
+      position,
+      { callWall, putWall, chain: data.chain },
+      this.params,
+    );
+  }
+
+  /**
+   * A VWAP rider trade is sold once the index reaches its option wall (`rider.wallExit`), also
+   * inside its minimum hold. Checked at the 5-minute reviews only, as in the backtest. Never a
+   * bot trade.
+   */
+  private atOptionWall(position: OpenTrade, spot: number | undefined): boolean {
+    return isRiderTrade(position) && riderWallReached(position, spot ?? null, this.params);
   }
 
   /** The exit rules of the setup that bought the trade: the VWAP rider's, or the bot's own. */
@@ -1776,6 +1829,12 @@ export class LlmTradeAdvisorService {
       ...(boughtLots > 1 ? { lots: boughtLots } : {}),
       // A bot trade keeps the analyst zone where it is sold.
       ...(buySnapshot?.entry?.levelTarget ? { levelTarget: buySnapshot.entry.levelTarget } : {}),
+      // A VWAP rider trade keeps its option wall from the last review until the next one reads it.
+      ...(latest?.wallTarget !== undefined
+        ? { wallTarget: latest.wallTarget }
+        : buySnapshot?.entry?.wallTarget !== undefined
+          ? { wallTarget: buySnapshot.entry.wallTarget }
+          : {}),
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
@@ -1872,7 +1931,7 @@ export class LlmTradeAdvisorService {
     const lots = rider ? riderLots(input.riderStrongDay === true, this.params) : 1;
     const quantity = candidate.lotSize * lots;
     const entrySpot = input.view.spots[candidate.index] ?? input.reading.spot ?? null;
-    // A bot trade notes the analyst zone ahead, where it is sold; the rider keeps its own exits.
+    // A bot trade notes the analyst zone ahead, a rider trade the option wall ahead: it is sold there.
     const levelTarget =
       rider || this.params.analystLevelExit === null
         ? null
@@ -1880,6 +1939,17 @@ export class LlmTradeAdvisorService {
             { side: candidate.side, spot: entrySpot, week: this.weekLevels(input.view.todayYmd) },
             this.params.analystLevelExit,
           );
+    const wallTarget = rider
+      ? riderWallTarget(
+          {
+            side: candidate.side,
+            spot: entrySpot,
+            callWall: input.reading.callWall,
+            putWall: input.reading.putWall,
+          },
+          this.params,
+        )
+      : null;
     const feeInr =
       lots === 1
         ? candidate.feeInr
@@ -1911,6 +1981,7 @@ export class LlmTradeAdvisorService {
       ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
       ...(lots > 1 ? { lots } : {}),
       ...(levelTarget ? { levelTarget } : {}),
+      ...(rider && this.params.rider.wallExit !== null ? { wallTarget } : {}),
       // The stop-loss order is placed the moment the buy fills.
       stopCheckedFrom: input.now,
       stopTriggeredAt: null,
@@ -1936,6 +2007,7 @@ export class LlmTradeAdvisorService {
             vixPct: input.view.backdrop.vixPct,
             gapPct: input.view.backdrop.gapPct,
             lots,
+            wallTarget,
             params: this.params,
           })
         : describeBuy({
@@ -1994,6 +2066,7 @@ export class LlmTradeAdvisorService {
             ...(rider ? { riderStrongDay: input.riderStrongDay === true, lots } : {}),
             ...(input.zone ? { zone: { ...input.zone.zone, pattern: input.zone.pattern } } : {}),
             ...(levelTarget ? { levelTarget } : {}),
+            ...(wallTarget !== null ? { wallTarget } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: feeInr, lotSize: quantity },
@@ -2348,6 +2421,7 @@ export class LlmTradeAdvisorService {
       profitLockPrice: this.profitLockPrice(position),
       setup: position.setup ?? 'bot',
       ...(position.riderStrongDay !== undefined ? { riderStrongDay: position.riderStrongDay } : {}),
+      ...(position.wallTarget !== undefined ? { wallTarget: position.wallTarget } : {}),
     };
   }
 

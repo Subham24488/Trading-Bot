@@ -5,7 +5,8 @@ import { analystZones, type WeekLevels } from './zoneReversal.js';
  * Selling a bot trade at the analyst levels (see docs/zone-reversal.md). At the buy, the bot
  * notes the nearest analyst zone ahead of the price: the next zone above for a call, the next
  * zone below for a put. The trade is sold once the index comes within `nearPct` of that zone,
- * where moves often stall. VWAP rider trades are never sold this way.
+ * where moves often stall. VWAP rider trades are never sold at analyst zones; they are sold at
+ * the option wall instead (`rider.wallExit`, vwapRider.ts).
  */
 export type LevelTarget = {
   kind: 'support' | 'resistance';
@@ -18,7 +19,12 @@ export type LevelTarget = {
 export type LevelExitRule = { nearPct: number };
 
 /** True once `spot` is within `nearPct` of `price` on the trade's side (or past it). */
-function atLevel(price: number, side: OptionSide, spot: number, rule: LevelExitRule): boolean {
+export function atLevel(
+  price: number,
+  side: OptionSide,
+  spot: number,
+  rule: LevelExitRule,
+): boolean {
   const slack = (price * rule.nearPct) / 100;
   return side === 'CE' ? spot >= price - slack : spot <= price + slack;
 }
@@ -58,8 +64,12 @@ export function analystLevelReached(
   return spot !== null && atLevel(target.price, side, spot, rule);
 }
 
-/** The index price at which the trade is sold: `nearPct` short of the zone. */
-export function levelSellSpot(target: LevelTarget, side: OptionSide, rule: LevelExitRule): number {
+/** The index price at which the trade is sold: `nearPct` short of the level. */
+export function levelSellSpot(
+  target: Pick<LevelTarget, 'price'>,
+  side: OptionSide,
+  rule: LevelExitRule,
+): number {
   const slack = (target.price * rule.nearPct) / 100;
   return side === 'CE' ? target.price - slack : target.price + slack;
 }

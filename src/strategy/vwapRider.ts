@@ -1,6 +1,7 @@
 import type { IndexOptionName } from '../instruments/kiteIndexUnderlyings.js';
+import { atLevel } from './analystLevelExit.js';
 import { istClock } from './clock.js';
-import { TICK } from './contracts.js';
+import { TICK, type ChainQuote } from './contracts.js';
 import type { OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
@@ -9,10 +10,12 @@ import type { IndexReading } from './signals.js';
  * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
  * strike nearest `rider.targetPremium`. For its first `minHoldMinutes` only an emergency stop
- * `emergencyStopPct` under the buy price can sell it. After that it is sold at the first of: the
- * option `stopLossPct` under its buy price (raised by the profit lock once `lockFromInr` up), the
- * future closing on the wrong side of VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot
- * held a trade in 41 of 82 rallies and kept 15% of their points; with the rider, 50 and 29%.
+ * `emergencyStopPct` under the buy price, or the index reaching the option wall (`wallExit`, read
+ * again at every 5-minute review), can sell it. After that it is sold at the first of: that wall, the option
+ * `stopLossPct` under its buy price (raised by the profit lock once `lockFromInr` up), the future
+ * closing on the wrong side of VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session
+ * replay of 2026-11-30 the bot held a trade in 41 of 82 rallies and kept 15% of their points;
+ * with the rider, 50 and 29%.
  */
 
 /** What the rider reads from an index: its futures price against today's futures VWAP. */
@@ -178,13 +181,76 @@ export function riderEmergencyStop(entryPrice: number, params: StrategyParams): 
   return Number((Math.floor(raw / TICK + 1e-9) * TICK).toFixed(2));
 }
 
+/**
+ * The option wall a rider trade is sold at: the call wall for a call, the put wall for a put.
+ * `spot` is the index at the buy. null when the wall is unknown, when the index was already at it
+ * or past it at the buy, or when `wallExit` is off.
+ */
+export function riderWallTarget(
+  input: {
+    side: OptionSide;
+    spot: number | null;
+    callWall: number | null;
+    putWall: number | null;
+  },
+  params: StrategyParams,
+): number | null {
+  const rule = params.rider.wallExit;
+  const wall = input.side === 'CE' ? input.callWall : input.putWall;
+  if (rule === null || wall === null || input.spot === null) {
+    return null;
+  }
+  return atLevel(wall, input.side, input.spot, rule) ? null : wall;
+}
+
+/**
+ * The option wall of an open rider trade at a 5-minute review. Open interest moves during the
+ * day, so the wall is read again each time and the sell level moves with it. The last wall stays
+ * when the new one cannot be trusted: no wall in the data, or a strike without open interest (its
+ * quote is missing, and it could be the biggest).
+ */
+export function riderWallNow(
+  position: { side: OptionSide; entrySpot: number | null; wallTarget?: number | null },
+  market: {
+    callWall: number | null;
+    putWall: number | null;
+    chain: readonly Pick<ChainQuote, 'side' | 'oi'>[];
+  },
+  params: StrategyParams,
+): number | null {
+  const wall = position.side === 'CE' ? market.callWall : market.putWall;
+  const strikes = market.chain.filter((row) => row.side === position.side);
+  if (wall === null || strikes.length === 0 || strikes.some((row) => !(row.oi > 0))) {
+    return position.wallTarget ?? null;
+  }
+  return riderWallTarget({ ...market, side: position.side, spot: position.entrySpot }, params);
+}
+
+/** True once the index has come within `wallExit.nearPct` of the trade's option wall. */
+export function riderWallReached(
+  position: { side: OptionSide; wallTarget?: number | null },
+  spot: number | null,
+  params: StrategyParams,
+): boolean {
+  const rule = params.rider.wallExit;
+  return (
+    rule !== null &&
+    typeof position.wallTarget === 'number' &&
+    spot !== null &&
+    atLevel(position.wallTarget, position.side, spot, rule)
+  );
+}
+
 /** When a rider trade's minimum hold ends; null when the hold is off. */
 export function riderHoldEndsAt(enteredAt: Date, params: StrategyParams): Date | null {
   const minutes = params.rider.minHoldMinutes;
   return minutes > 0 ? new Date(enteredAt.getTime() + minutes * 60_000) : null;
 }
 
-/** True while a rider trade is inside its minimum hold, when only the emergency stop can sell it. */
+/**
+ * True while a rider trade is inside its minimum hold, when only the emergency stop and the option
+ * wall can sell it.
+ */
 export function inRiderMinHold(
   position: { enteredAt: Date },
   now: Date,
@@ -218,7 +284,8 @@ export function nearestToTargetPremium<T extends { ask: number | null }>(
  * Open rider trade, checked in order: stale position, square-off, the minimum hold (nothing else
  * is checked until it ends), then (at a half-hour mark after the buy) the future closing on the
  * wrong side of VWAP, except for a strong-day trade. The stop on the option price is the
- * stop-loss order (`riderPremiumStop`, `riderEmergencyStop` during the hold), not here.
+ * stop-loss order (`riderPremiumStop`, `riderEmergencyStop` during the hold), not here; the sale
+ * at the option wall is `riderWallReached`.
  */
 export function checkRiderExit(
   input: {

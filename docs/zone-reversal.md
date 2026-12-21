@@ -46,7 +46,8 @@ Code: [src/strategy/analystLevelExit.ts](../src/strategy/analystLevelExit.ts); s
 - **Records:** the BUY says "Also sold, whatever the option price, if NIFTY rises to …, near the
   analyst resistance …" and carries `entry.levelTarget`; the EXIT reason is `analyst-level`. A
   trade restored after a restart keeps its zone.
-- **VWAP rider:** not affected; its trades are never sold at a level.
+- **VWAP rider:** not affected; its trades are never sold at an analyst zone. They have their own
+  sale at the option wall ([vwap-rider.md](vwap-rider.md)).
 - **Off:** `analystLevelExit: null` in `DEFAULT_STRATEGY`.
 
 Backtest (55 sessions, 2026-12-09): rider on +₹131,972 vs +₹127,472; rider off +₹53,745 vs

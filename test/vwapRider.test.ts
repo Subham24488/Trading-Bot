@@ -21,6 +21,9 @@ import {
   riderEmergencyStop,
   riderPremiumStop,
   riderSwitch,
+  riderWallNow,
+  riderWallReached,
+  riderWallTarget,
   type RiderReading,
 } from '../src/strategy/vwapRider.js';
 import { ist } from './marketFixtures.js';
@@ -407,6 +410,73 @@ describe('rider minimum hold (15 minutes, −45% emergency stop)', () => {
     expect(exit('10:30', on)).toEqual({ action: 'HOLD' });
     expect(exit('11:00', on)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
     expect(exit('10:30', noHold)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+  });
+});
+
+describe('rider sale at the option wall (2026-12-21)', () => {
+  const walls = { callWall: 26_000, putWall: 25_800 };
+  const off: StrategyParams = { ...on, rider: { ...on.rider, wallExit: null } };
+
+  it('notes the call wall for a call and the put wall for a put', () => {
+    expect(on.rider.wallExit).toEqual({ nearPct: 0.15 });
+    expect(riderWallTarget({ side: 'CE', spot: 25_861, ...walls }, on)).toBe(26_000);
+    expect(riderWallTarget({ side: 'PE', spot: 25_861, ...walls }, on)).toBe(25_800);
+  });
+
+  it('notes no wall when NIFTY is already at it or past it, or when it is not known', () => {
+    // 0.15% of 25,800 is 38.7 points: 25,838 is at the put wall, 25,790 is past it.
+    expect(riderWallTarget({ side: 'PE', spot: 25_838, ...walls }, on)).toBeNull();
+    expect(riderWallTarget({ side: 'PE', spot: 25_790, ...walls }, on)).toBeNull();
+    expect(riderWallTarget({ side: 'CE', spot: 25_962, ...walls }, on)).toBeNull();
+    expect(riderWallTarget({ side: 'CE', spot: 26_010, ...walls }, on)).toBeNull();
+    expect(
+      riderWallTarget({ side: 'CE', spot: 25_861, callWall: null, putWall: 25_800 }, on),
+    ).toBeNull();
+    expect(riderWallTarget({ side: 'CE', spot: null, ...walls }, on)).toBeNull();
+  });
+
+  it('reads the wall again at a review and follows it when it moves', () => {
+    const chain = [
+      { side: 'CE' as const, oi: 900_000 },
+      { side: 'PE' as const, oi: 700_000 },
+      { side: 'PE' as const, oi: 400_000 },
+    ];
+    const put = { side: 'PE' as const, entrySpot: 25_861, wallTarget: 25_800 };
+    const seen = (putWall: number | null) => ({ callWall: 26_000, putWall, chain });
+    expect(riderWallNow(put, seen(25_700), on)).toBe(25_700);
+    expect(riderWallNow(put, seen(25_800), on)).toBe(25_800);
+    // A wall NIFTY had already reached at the buy is no wall ahead.
+    expect(riderWallNow(put, seen(25_850), on)).toBeNull();
+    // It cannot be read: the last wall stays.
+    expect(riderWallNow(put, seen(null), on)).toBe(25_800);
+    expect(riderWallNow(put, { ...seen(25_700), chain: [] }, on)).toBe(25_800);
+    const missing = [...chain, { side: 'PE' as const, oi: 0 }];
+    expect(riderWallNow(put, { ...seen(25_700), chain: missing }, on)).toBe(25_800);
+    expect(riderWallNow({ side: 'PE', entrySpot: 25_861 }, seen(null), on)).toBeNull();
+    // Only the trade's own side counts.
+    const callMissing = [...chain, { side: 'CE' as const, oi: 0 }];
+    expect(riderWallNow(put, { ...seen(25_700), chain: callMissing }, on)).toBe(25_700);
+  });
+
+  it('counts the wall as reached within 0.15% of it, and not before', () => {
+    const put = { side: 'PE' as const, wallTarget: 25_800 };
+    expect(riderWallReached(put, 25_839, on)).toBe(false);
+    expect(riderWallReached(put, 25_838, on)).toBe(true);
+    expect(riderWallReached(put, 25_700, on)).toBe(true);
+    const call = { side: 'CE' as const, wallTarget: 26_000 };
+    expect(riderWallReached(call, 25_960, on)).toBe(false);
+    expect(riderWallReached(call, 25_961, on)).toBe(true);
+  });
+
+  it('never sells a trade without a wall, or without an index price', () => {
+    expect(riderWallReached({ side: 'CE' }, 26_500, on)).toBe(false);
+    expect(riderWallReached({ side: 'CE', wallTarget: null }, 26_500, on)).toBe(false);
+    expect(riderWallReached({ side: 'CE', wallTarget: 26_000 }, null, on)).toBe(false);
+  });
+
+  it('is off with wallExit null', () => {
+    expect(riderWallTarget({ side: 'CE', spot: 25_861, ...walls }, off)).toBeNull();
+    expect(riderWallReached({ side: 'CE', wallTarget: 26_000 }, 26_100, off)).toBe(false);
   });
 });
 
