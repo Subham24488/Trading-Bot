@@ -42,7 +42,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   5-minute hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired.
 - **Exits after the hold, first of:** the stop-loss order, 20% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
-  the order is checked every 15 seconds); the future closing on the wrong side of VWAP at :00 or
+  the order is checked every 15 seconds, and a raised lock counts only for prices after the raise,
+  also after a restart); the future closing on the wrong side of VWAP at :00 or
   :30 (`vwap-cross`, not on a strong day); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
   `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on): +₹82,348 with the lock
   against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost

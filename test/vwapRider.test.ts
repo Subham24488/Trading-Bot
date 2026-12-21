@@ -377,6 +377,28 @@ describe('rider minimum hold (15 minutes, −45% emergency stop)', () => {
     expect(stopAt('10:16', [bar('10:14', 170), bar('10:15', 158)], 158).action).toBe('SOLD');
   });
 
+  it('leaves out the minute the hold ends in, when it ends part-way through', () => {
+    // Bought 20 seconds past 10:00, so the hold ends 20 seconds into the 10:15 candle.
+    const enteredAt = new Date(ist(DAY, '10:00').getTime() + 20_000);
+    const check = (hhmm: string, bars: ReturnType<typeof bar>[], lastPrice: number) =>
+      checkStopOrder(
+        {
+          now: new Date(ist(DAY, hhmm).getTime() + 40_000),
+          position: { ...trade, enteredAt },
+          bars,
+          lastPrice,
+          bid: lastPrice,
+          reprice: false,
+        },
+        on,
+      );
+    expect(check('10:15', [bar('10:15', 158)], 172)).toEqual({ action: 'HOLD' });
+    expect(check('10:16', [bar('10:15', 158), bar('10:16', 170)], 172)).toEqual({ action: 'HOLD' });
+    // Under the 20% stop now, or in a candle that began after the hold: sold.
+    expect(check('10:15', [bar('10:15', 158)], 158).action).toBe('SOLD');
+    expect(check('10:16', [bar('10:16', 158)], 172).action).toBe('SOLD');
+  });
+
   it('waits for the hold to end before the VWAP check', () => {
     const late = { side: 'CE' as const, enteredAt: ist(DAY, '10:20') };
     const under = reading({ futuresPrice: 24_990 });

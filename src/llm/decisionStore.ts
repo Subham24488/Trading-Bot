@@ -209,6 +209,8 @@ export type OpenTradeRecord = {
   enteredAt: Date;
   buySnapshot: unknown;
   latestSnapshot: unknown;
+  /** When the latest BUY or HOLD row was stored. */
+  latestAt: Date;
   holdPrices: number[];
   /** Price on the latest BUY/HOLD row. */
   lastPrice: number | null;
@@ -264,6 +266,7 @@ export async function findOpenTrade(simulationId?: string): Promise<OpenTradeRec
     enteredAt: entry?.asOf ?? latest.decidedAt,
     buySnapshot: entry?.marketSnapshot ?? null,
     latestSnapshot: latest.marketSnapshot ?? null,
+    latestAt: latest.decidedAt,
     holdPrices: holds
       .map((row) => storedNumber(row.currentPrice))
       .filter((price): price is number => price !== null),

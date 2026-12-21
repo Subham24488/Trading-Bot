@@ -1252,6 +1252,36 @@ describe('LlmTradeAdvisorService one open trade at a time', () => {
     }
   });
 
+  it('does not sell a bot trade on a low from before its profit lock was raised', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
+      const { advisor, getMinuteCandles, setBoughtPrice } = await optionsAdvisorScenario();
+      await advisor.startDecisionLoop(['NIFTY']);
+      advisor.stop();
+      const buy = Number(storedRows()[0]?.buyPrice);
+      // The 10:35 candle dipped ₹2 under the buy price, then ran to +₹12 before the review.
+      getMinuteCandles.mockResolvedValue([
+        {
+          t: ist('2026-10-21', '10:35').toISOString(),
+          o: buy + 1,
+          h: buy + 12,
+          l: buy - 2,
+          c: buy + 12,
+          v: 1_000,
+        },
+      ]);
+      setBoughtPrice(buy + 12);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:35').getTime() + 21_000));
+      await advisor.runDecisionCycle();
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:35').getTime() + 40_000));
+      await advisor.runDecisionCycle();
+      expect(storedRows().map((row) => row.action)).toEqual(['BUY', 'HOLD', 'HOLD']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('re-prices an unfilled stop-loss order to the bid 5 seconds after it triggered', async () => {
     vi.useFakeTimers({
       toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
@@ -2000,6 +2030,136 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         marketSnapshot: { exit: { reason: 'square-off' } },
       });
       expect(rows().at(-1)?.rationale).toContain('3:10 PM');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not sell on a low from before the profit lock was raised (18 Dec 2026)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at, getMinuteCandles } = await riderBuy();
+      const candle = (hhmm: string, low: number) => ({
+        t: ist('2026-10-21', hhmm).toISOString(),
+        o: entry + 60,
+        h: entry + 62,
+        l: low,
+        c: entry + 60,
+        v: 1_000,
+      });
+      // The 10:40 candle traded at +₹20, then ran up to +₹60 before the review 21 s into it.
+      getMinuteCandles.mockResolvedValue([candle('10:40', entry + 20)]);
+      at(entry + 60);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:40').getTime() + 21_000));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({ action: 'HOLD' });
+      // The review raised the lock to about +₹36.
+      const lock = rows().at(-1)!.marketSnapshot.position!.profitLockPrice!;
+      expect(lock).toBeGreaterThan(entry + 35);
+
+      // Seconds later the same candle still shows its +₹20 low: that was before the raise.
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:40').getTime() + 40_000));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({ action: 'HOLD' });
+
+      // A later candle that trades under the lock does sell it.
+      getMinuteCandles.mockResolvedValue([candle('10:40', entry + 20), candle('10:41', lock - 1)]);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:41').getTime() + 40_000));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'profit-lock' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sells at the raised lock at once when the option itself is under it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at } = await riderBuy();
+      at(entry + 60);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:40').getTime() + 21_000));
+      await advisor.runDecisionCycle();
+      const lock = rows().at(-1)!.marketSnapshot.position!.profitLockPrice!;
+      at(lock - 1);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:40').getTime() + 36_000));
+      await advisor.runDecisionCycle();
+      expect(rows().at(-1)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'profit-lock' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('after a restart, does not sell a locked trade on lows from before the lock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, entry, at } = await riderBuy();
+      at(entry + 60);
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:40').getTime() + 21_000));
+      await advisor.runDecisionCycle();
+      const hold = rows().at(-1);
+      expect(hold?.action).toBe('HOLD');
+      const lock = hold!.marketSnapshot.position!.profitLockPrice!;
+      // Restarts the bot with these 1-minute candles; returns the rows it stores.
+      const restart = async (candles: object[]) => {
+        const before = rows().length;
+        findFirst
+          .mockResolvedValueOnce({
+            symbol: buy?.symbol,
+            action: 'HOLD',
+            instrumentToken: buy?.instrumentToken,
+            marketSnapshot: hold?.marketSnapshot,
+            decidedAt: new Date(ist('2026-10-21', '10:40').getTime() + 21_000),
+            currentPrice: Number(hold?.currentPrice),
+            tuuid: buy?.tuuid,
+          })
+          .mockResolvedValueOnce({
+            asOf: new Date(ist('2026-10-21', '10:00').getTime() + 20_000),
+            decidedAt: new Date(ist('2026-10-21', '10:00').getTime() + 20_000),
+            buyPrice: entry,
+            instrumentToken: buy?.instrumentToken,
+            marketSnapshot: buy?.marketSnapshot,
+            tuuid: buy?.tuuid,
+          });
+        const next = await optionsAdvisorScenario({ params: riderOn });
+        next.setOptionPriceFactor((entry + 59.9) / next.optionPrice(buy?.symbol as string));
+        next.getMinuteCandles.mockResolvedValue(candles);
+        await next.advisor.startDecisionLoop(['NIFTY']);
+        next.advisor.stop();
+        return rows().slice(before);
+      };
+      const candle = (hhmm: string, low: number) => ({
+        t: ist('2026-10-21', hhmm).toISOString(),
+        o: low + 2,
+        h: low + 3,
+        l: low,
+        c: low + 2,
+        v: 1_000,
+      });
+      // 10:20 traded near the buy price, long before the lock; it must not sell the trade now.
+      vi.setSystemTime(new Date(ist('2026-10-21', '10:46').getTime() + 20_000));
+      expect(
+        await restart([candle('10:20', entry + 1), candle('10:45', entry + 55)]),
+      ).toMatchObject([
+        {
+          action: 'HOLD',
+          tuuid: buy?.tuuid,
+          marketSnapshot: { position: { profitLockPrice: lock } },
+        },
+      ]);
+      // A dip under the lock while the bot was stopped still sells it.
+      expect(await restart([candle('10:20', entry + 1), candle('10:44', lock - 1)])).toMatchObject([
+        {
+          action: 'EXIT',
+          tuuid: buy?.tuuid,
+          marketSnapshot: { exit: { reason: 'profit-lock' } },
+        },
+      ]);
     } finally {
       vi.useRealTimers();
     }

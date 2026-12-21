@@ -106,6 +106,7 @@ import {
   isRiderTrade,
   profitLockLevelInr,
   riderLockPrice,
+  stopTriggerPrice,
   decideEntry,
   riderTradesToday,
   summarizeDay,
@@ -202,7 +203,7 @@ const SQUARE_OFF_LOOKBACK_MS = 30 * 60_000;
 /** The single open trade; `tuuid` ties its BUY, HOLDs and EXIT rows together. */
 type OpenTrade = OpenPosition & {
   tuuid: string;
-  /** The stop-loss order has seen every trade before this time. */
+  /** The stop-loss order has seen every trade before this time; raising the stop moves it to now. */
   stopCheckedFrom: Date;
   /** When the stop-loss order triggered without filling; null while it rests or once sold. */
   stopTriggeredAt: Date | null;
@@ -1472,7 +1473,13 @@ export class LlmTradeAdvisorService {
         readings,
       });
     }
+    const stopBefore = stopTriggerPrice(position, this.params, now);
     const price = this.trackPrice(position, quote);
+    if (stopTriggerPrice(position, this.params, now) > stopBefore) {
+      // A raised stop counts for prices from now on, as at the buy. Everything up to now was
+      // checked against the old stop above; the candle still forming may show a low from before.
+      position.stopCheckedFrom = now;
+    }
     const reading = readings.find((item) => item.index === position.index) ?? null;
     if (!isRiderTrade(position)) {
       this.trailStop(position, reading);
@@ -1773,6 +1780,10 @@ export class LlmTradeAdvisorService {
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
     };
+    if (this.profitLockPrice(this.position) !== null) {
+      // The profit lock was raised after the buy, so only prices since the last stored row count.
+      this.position.stopCheckedFrom = trade.latestAt;
+    }
     this.applyDecisionState('HOLD', trade.symbol, trade.instrumentToken);
     if (istClock(trade.enteredAt).ymd < istClock(this.now()).ymd) {
       await this.checkOpenPositionNow('startup');

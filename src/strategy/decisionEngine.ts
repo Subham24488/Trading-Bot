@@ -682,7 +682,7 @@ export function stopTriggerPrice(
  * it has waited `stopRepriceSeconds` (`reprice`), it is sold at the bid.
  *
  * A rider trade's minimum hold: until it ends only the emergency stop applies; after it, candles
- * that began before the minute it ended are ignored, so a dip inside the hold cannot sell it later.
+ * that began before it ended are ignored, so a dip inside the hold cannot sell it later.
  */
 export function checkStopOrder(
   input: {
@@ -709,9 +709,7 @@ export function checkStopOrder(
   const bars =
     holdEndsAt === null || inRiderMinHold(position, now, params)
       ? input.bars
-      : input.bars.filter(
-          (bar) => Date.parse(bar.t) >= Math.floor(holdEndsAt.getTime() / 60_000) * 60_000,
-        );
+      : input.bars.filter((bar) => Date.parse(bar.t) >= holdEndsAt.getTime());
   const crossed = bars.find((bar) => bar.l <= trigger + ROUNDING_SLACK);
   const quoteCrossed = lastPrice !== null && lastPrice <= trigger + ROUNDING_SLACK;
   if (!crossed && !quoteCrossed) {
