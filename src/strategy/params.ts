@@ -368,10 +368,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // About ₹1,050 on a 65-unit NIFTY lot with charges; past stopped trades lost ₹1,650–3,340.
   maxRiskPerUnitInr: 15,
   stopLossInr: 10,
-  // 2026-12-24: 4 of 6 bot trades 8–14 Dec were stopped within 15 minutes (2 within 1–2 minutes);
-  // the ₹10 stop was 0.46–0.91 of one 5-minute ATR in index terms. 1.2 ATR × delta puts it past
-  // normal noise, capped at ₹20. To be confirmed in replay before merging.
-  stopLossAtrMultiple: 1.2,
+  // Off (2026-12-24). 61-session replay: 1.2 ATR × delta (in practice the ₹20 cap) made +₹86,358
+  // against +₹92,225; stop-outs fell from 39 to 26 but each cost ~₹1,358 against ~₹787, and longer
+  // bot holds blocked two winning 10:00 rider trades.
+  stopLossAtrMultiple: 0,
   stopLossAtrMaxInr: 20,
   stopLimitGapInr: 5,
   stopRepriceSeconds: 5,
@@ -487,8 +487,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // rider + bot: +₹92,216 against +₹119,260 without; rider alone +₹76,224 against +₹97,021, 33
     // of 49 won in both. A wall that moved nearer sold big runs early (6 Nov: +₹1,747 against
     // +₹16,212). With the wall fixed at the buy: +₹115,326, rider alone +₹99,039.
-    // 2026-12-24: `follow` false keeps the wall noted at the buy (60-session replay above:
-    // +₹115,326 against +₹92,216 for the moving wall).
+    // 2026-12-24: `follow` false keeps the wall noted at the buy. 61-session replay: +₹115,366
+    // against +₹92,225 (moving wall), drawdown −₹7,781 against −₹8,734; December +₹9,872 against
+    // +₹9,345 (11 sessions).
     wallExit: { nearPct: 0.15, follow: false },
     // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
     // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. A 5-minute
@@ -506,10 +507,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // against +₹116,733 at 1 lot, but worst day −₹8,321 against −₹4,236.
     strongDayLots: 1,
     skipWhenSignalsAgainst: true,
-    // 2026-12-24: 8–14 Dec, the rider call bought on 11 Dec against a falling 15-minute trend
-    // (gap −0.5%, VIX +3.9%) lost ₹3,766 at the 20% stop; with-trend rider trades won.
-    // To be confirmed in replay before merging.
-    skipWhenTrendAgainst: true,
+    // Off (2026-12-24). 61-session replay: +₹80,310 against +₹92,225; it skipped 9 rider trades,
+    // 7 of them winners (1, 3, 14 and 18 Dec among them).
+    skipWhenTrendAgainst: false,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,

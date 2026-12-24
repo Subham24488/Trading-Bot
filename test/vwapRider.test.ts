@@ -240,8 +240,18 @@ describe('rider trades beside the bot', () => {
   });
 });
 
-describe('rider 15-minute trend filter (2026-12-24)', () => {
+describe('rider 15-minute trend filter (2026-12-24, off by default)', () => {
   const trend = (higherTrend: 'up' | 'down' | 'flat' | null) => ({ chart: { higherTrend } });
+  const skipOn: StrategyParams = { ...on, rider: { ...on.rider, skipWhenTrendAgainst: true } };
+  const entryAt = (hhmm: string, overrides: Partial<Parameters<typeof decideRiderEntry>[0]> = {}) =>
+    decideRiderEntry(
+      { now: ist(DAY, hhmm), readings: [reading()], flat: true, riderTradesToday: 0, ...overrides },
+      skipOn,
+    );
+
+  it('is off by default', () => {
+    expect(DEFAULT_STRATEGY.rider.skipWhenTrendAgainst).toBe(false);
+  });
 
   it('skips a call against a falling 15-minute trend and a put against a rising one', () => {
     expect(entryAt('10:00', { readings: [reading(trend('down'))] })).toEqual({

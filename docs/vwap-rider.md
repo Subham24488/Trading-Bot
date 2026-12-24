@@ -14,10 +14,10 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Signals against:** no rider trade when the 8 market signals point against that side (a
   negative score for calls, positive for puts; `rider.skipWhenSignalsAgainst`). The bot's own
   entry check runs instead.
-- **15-minute trend against** (2026-12-24, `rider.skipWhenTrendAgainst`): no rider trade when
-  the 15-minute trend points the other way (down for a call, up for a put). A flat or unknown
-  trend does not block it. 8–14 Dec: the one rider trade bought against the trend (11 Dec call)
-  lost ₹3,766. To be confirmed in replay.
+- **15-minute trend against** (2026-12-24, `rider.skipWhenTrendAgainst`, off): with it on, no
+  rider trade when the 15-minute trend points the other way (down for a call, up for a put). Off
+  because the 61-session replay made +₹80,310 with it against +₹92,225 without; it skipped 9
+  rider trades, 7 of them winners.
 - **Strong day:** India VIX up 2% or more since yesterday's close at the check
   (`rider.strongDayVixRisePct`), or NIFTY opened 0.5% or more away from yesterday's close either
   way (`rider.strongDayGapPct`), with the signals not against the side. A strong-day trade is
@@ -53,7 +53,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
     reason is `option-wall`.
   - **Fixed wall** (2026-12-24, default): with `wallExit.follow: false` the wall noted at the buy
     is kept for the whole trade and not read again; `follow: true` gives the moving wall above.
-    60-session replay: fixed +₹115,326 against moving +₹92,216 (rider + bot).
+    61-session replay (2026-12-24, rider + bot): fixed +₹115,366 against moving +₹92,225,
+    drawdown −₹7,781 against −₹8,734.
   - **Off:** `wallExit: null`.
   - **Results:** it has cost money so far; see [Option wall sale: results](#option-wall-sale-results).
 - **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an

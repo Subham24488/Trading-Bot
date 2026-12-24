@@ -248,7 +248,9 @@ describe('buildCandidates', () => {
 // The plain ₹10 stop, without the ATR widening added on 2026-12-24.
 const PLAIN_STOP: StrategyParams = { ...DEFAULT_STRATEGY, stopLossAtrMultiple: 0 };
 
-describe('the ₹10 stop widened to 1.2 normal swings × delta (2026-12-24)', () => {
+describe('the ₹10 stop widened to 1.2 normal swings × delta (2026-12-24, off by default)', () => {
+  const ATR_STOP: StrategyParams = { ...DEFAULT_STRATEGY, stopLossAtrMultiple: 1.2 };
+
   const plan: TradePlanInput = {
     stopSpot: 24_980,
     targetSpot: 25_080,
@@ -258,20 +260,21 @@ describe('the ₹10 stop widened to 1.2 normal swings × delta (2026-12-24)', ()
   };
 
   it('never goes under ₹10 or over ₹20, and is ₹10 with the multiple at 0', () => {
-    expect(fixedStopInr(0.5, 10, DEFAULT_STRATEGY)).toBe(10);
-    expect(fixedStopInr(0.6, 25, DEFAULT_STRATEGY)).toBe(18);
-    expect(fixedStopInr(0.7, 40, DEFAULT_STRATEGY)).toBe(20);
+    expect(DEFAULT_STRATEGY.stopLossAtrMultiple).toBe(0);
+    expect(fixedStopInr(0.5, 10, ATR_STOP)).toBe(10);
+    expect(fixedStopInr(0.6, 25, ATR_STOP)).toBe(18);
+    expect(fixedStopInr(0.7, 40, ATR_STOP)).toBe(20);
     expect(fixedStopInr(0.6, 25, PLAIN_STOP)).toBe(10);
-    expect(fixedStopInr(0.6, 0, DEFAULT_STRATEGY)).toBe(10);
+    expect(fixedStopInr(0.6, 0, ATR_STOP)).toBe(10);
   });
 
   it('puts the stop that far under the buy price, and still moves it to the buy price at ₹10 over it', () => {
     const swingy = { ...plan, atr: 25 };
-    const { candidates } = candidatesFor(nearMoney(), DEFAULT_STRATEGY, swingy);
+    const { candidates } = candidatesFor(nearMoney(), ATR_STOP, swingy);
     expect(candidates.length).toBeGreaterThan(0);
     for (const candidate of candidates) {
       const stopped = candidate.plan!;
-      const expected = fixedStopInr(candidate.delta, swingy.atr, DEFAULT_STRATEGY);
+      const expected = fixedStopInr(candidate.delta, swingy.atr, ATR_STOP);
       // `delta` on the candidate is rounded, so allow a paisa or two.
       expect(Math.abs(stopped.riskPerUnit - expected)).toBeLessThan(0.05);
       expect(stopped.riskPerUnit).toBeGreaterThan(10);
