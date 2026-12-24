@@ -66,7 +66,9 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost
   ₹18,000–33,000 by selling the all-day runs early.
 - **Beside the bot:** one open trade at a time, as always. Rider trades do not count toward the
-  bot's trade or loss limits or its day net; the 10-minute cooldown applies after any exit.
+  bot's trade or loss limits or its day net. The bot's 10-minute cooldown never blocks the
+  rider's 10:00 buy (live on 23 Dec: a bot trade was stopped out at 9:52 and the rider still
+  bought at 10:00); a rider sale does start the bot's cooldown.
 - **Records:** `setup: 'vwap-rider'` on the BUY and position snapshots, so a restart keeps the
   rider's rules; rationales say "the day's average traded price" instead of "VWAP".
 

@@ -1804,6 +1804,50 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     return { ...scenario, buy, entry, at };
   }
 
+  it('buys at 10:00 inside the cooldown after a bot trade was stopped out at 9:52', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const at = (hhmm: string, seconds: number) =>
+        new Date(ist('2026-10-21', hhmm).getTime() + seconds * 1_000);
+      const botTrade = { symbol: 'NIFTY26OCT25250CE', tuuid: 'bot-trade', buyPrice: 302.75 };
+      findMany.mockResolvedValue([
+        {
+          ...botTrade,
+          action: 'BUY',
+          decidedAt: at('09:50', 21),
+          sellPrice: null,
+          marketSnapshot: {},
+        },
+        {
+          ...botTrade,
+          action: 'EXIT',
+          decidedAt: at('09:52', 6),
+          sellPrice: 291.3,
+          marketSnapshot: {},
+        },
+      ]);
+      // The bot itself still waits: with the rider off, 10:00 is a SKIP for the cooldown.
+      vi.setSystemTime(at('10:00', 20));
+      const bot = await optionsAdvisorScenario();
+      bot.setNiftyOpen(25_050);
+      await bot.advisor.startDecisionLoop(['NIFTY']);
+      bot.advisor.stop();
+      expect(rows()[0]).toMatchObject({
+        action: 'SKIP',
+        marketSnapshot: { blockedBy: expect.arrayContaining(['cooldown']) },
+      });
+      // The rider does not wait for it.
+      createMany.mockClear();
+      const { buy } = await riderBuy();
+      expect(buy).toMatchObject({
+        action: 'BUY',
+        marketSnapshot: { entry: { setup: 'vwap-rider' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('is off by default: the 10:00 cycle does not buy as the rider', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
