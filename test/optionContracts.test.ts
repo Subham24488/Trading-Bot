@@ -13,6 +13,7 @@ import {
   buildCandidates,
   type ChainQuote,
   type TradePlanInput,
+  fixedStopInr,
 } from '../src/strategy/contracts.js';
 import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js';
 import { MOMENTUM_RULES } from './marketFixtures.js';
@@ -244,6 +245,45 @@ describe('buildCandidates', () => {
   });
 });
 
+// The plain ₹10 stop, without the ATR widening added on 2026-12-24.
+const PLAIN_STOP: StrategyParams = { ...DEFAULT_STRATEGY, stopLossAtrMultiple: 0 };
+
+describe('the ₹10 stop widened to 1.2 normal swings × delta (2026-12-24)', () => {
+  const plan: TradePlanInput = {
+    stopSpot: 24_980,
+    targetSpot: 25_080,
+    riskPoints: 20,
+    rewardPoints: 80,
+    atr: 15,
+  };
+
+  it('never goes under ₹10 or over ₹20, and is ₹10 with the multiple at 0', () => {
+    expect(fixedStopInr(0.5, 10, DEFAULT_STRATEGY)).toBe(10);
+    expect(fixedStopInr(0.6, 25, DEFAULT_STRATEGY)).toBe(18);
+    expect(fixedStopInr(0.7, 40, DEFAULT_STRATEGY)).toBe(20);
+    expect(fixedStopInr(0.6, 25, PLAIN_STOP)).toBe(10);
+    expect(fixedStopInr(0.6, 0, DEFAULT_STRATEGY)).toBe(10);
+  });
+
+  it('puts the stop that far under the buy price, and still moves it to the buy price at ₹10 over it', () => {
+    const swingy = { ...plan, atr: 25 };
+    const { candidates } = candidatesFor(nearMoney(), DEFAULT_STRATEGY, swingy);
+    expect(candidates.length).toBeGreaterThan(0);
+    for (const candidate of candidates) {
+      const stopped = candidate.plan!;
+      const expected = fixedStopInr(candidate.delta, swingy.atr, DEFAULT_STRATEGY);
+      // `delta` on the candidate is rounded, so allow a paisa or two.
+      expect(Math.abs(stopped.riskPerUnit - expected)).toBeLessThan(0.05);
+      expect(stopped.riskPerUnit).toBeGreaterThan(10);
+      expect(candidate.ask - stopped.premiumStop).toBeLessThanOrEqual(stopped.riskPerUnit + 1e-9);
+      expect(candidate.ask - stopped.premiumStop).toBeGreaterThan(
+        stopped.riskPerUnit - 0.05 - 1e-9,
+      );
+      expect(stopped.lockPrice).toBeCloseTo(candidate.ask + 10, 2);
+    }
+  });
+});
+
 describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
   const plan: TradePlanInput = {
     stopSpot: 24_980,
@@ -264,7 +304,7 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
   });
 
   it('puts the stop ₹10 under the buy price on the tick, moves it to the buy price at ₹10 over it, and has no target', () => {
-    const { candidates } = candidatesFor(nearMoney(), DEFAULT_STRATEGY, plan);
+    const { candidates } = candidatesFor(nearMoney(), PLAIN_STOP, plan);
     for (const candidate of candidates) {
       const stopped = candidate.plan!;
       // Rounded up to the ₹0.05 tick, so the loss is at most ₹10.
@@ -398,7 +438,7 @@ describe("the bot's pick nearest ₹300 (2026-12-09)", () => {
   });
 
   it('keeps the ₹10 stop and the profit-lock room check, unlike the rider', () => {
-    const { candidates } = candidatesFor(wide(), DEFAULT_STRATEGY, plan);
+    const { candidates } = candidatesFor(wide(), PLAIN_STOP, plan);
     expect(candidates[0]?.plan).toMatchObject({ riskPerUnit: 10 });
     // A dead market: 3-point swings cannot give the ₹10 lock, so the bot buys nothing; the rider
     // has no such check.

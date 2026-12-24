@@ -1520,7 +1520,9 @@ describe("LlmTradeAdvisorService bot's option nearest ₹300 (2026-12-09)", () =
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
-      const { advisor, optionPrice } = await optionsAdvisorScenario({ params: DEFAULT_STRATEGY });
+      const { advisor, optionPrice } = await optionsAdvisorScenario({
+        params: { ...DEFAULT_STRATEGY, stopLossAtrMultiple: 0 },
+      });
       await advisor.startDecisionLoop(['NIFTY']);
       advisor.stop();
       const stored = storedRows().find((row) => row.action === 'BUY') as StoredRow & {
@@ -1744,6 +1746,11 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
   const riderOn: StrategyParams = {
     ...DEFAULT_STRATEGY,
     rider: { ...DEFAULT_STRATEGY.rider, enabled: true },
+  };
+  // The wall read again at every review (`follow`), as it was before 2026-12-24.
+  const riderFollowWall: StrategyParams = {
+    ...riderOn,
+    rider: { ...riderOn.rider, wallExit: { nearPct: 0.15, follow: true } },
   };
   // 2 lots on strong days (off by default for now), to keep that path tested.
   const riderTwoLots: StrategyParams = {
@@ -2249,7 +2256,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       expect(buy?.rationale?.length).toBeLessThanOrEqual(1_200);
       expect(
         buy?.rationale?.endsWith(
-          'Also sold, whatever the option price, if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest). The wall is checked again every 5 minutes, and this level moves with it.',
+          'Also sold, whatever the option price, if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest). This level stays where it is for the whole trade.',
         ),
       ).toBe(true);
 
@@ -2294,6 +2301,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     try {
       const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy({
         callWall: 25_150,
+        params: riderFollowWall,
       });
       expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_150);
       at(entry + 30);
@@ -2323,7 +2331,9 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
   it('sells at once when the option wall has moved down to where NIFTY already is', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy();
+      const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy({
+        params: riderFollowWall,
+      });
       expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_250);
       at(entry + 30);
       setNiftySpot(25_120);
@@ -2362,6 +2372,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       // NIFTY is at 25,000 at the buy, so a wall there has already been reached.
       const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy({
         callWall: 25_000,
+        params: riderFollowWall,
       });
       expect(buy?.marketSnapshot.entry?.wallTarget).toBeUndefined();
       expect(buy?.marketSnapshot.position?.wallTarget).toBeNull();
@@ -2442,6 +2453,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     try {
       const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy({
         callWall: 25_150,
+        params: riderFollowWall,
       });
       at(entry + 5);
       setCallWall(25_250);

@@ -40,6 +40,11 @@ export function formatInr(value: number): string {
   return `₹${rupees.format(value)}`;
 }
 
+/** A fixed stop's gap: whole rupees as "₹10", otherwise with paise. */
+function stopGapText(value: number): string {
+  return Number.isInteger(value) ? `₹${value}` : formatInr(value);
+}
+
 function formatSignedInr(value: number): string {
   return `${value < 0 ? '−' : '+'}${formatInr(Math.abs(value))}`;
 }
@@ -261,7 +266,7 @@ function planText(input: {
   const loss = `a planned loss of about ${formatInr(plan.maxLossInr)} on 1 lot after charges`;
   const stop =
     params.stopLossInr > 0
-      ? `Plan: a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)} (₹${params.stopLossInr} below the buy price), ` +
+      ? `Plan: a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)} (${stopGapText(plan.riskPerUnit)} below the buy price), ` +
         `${loss}, or we sell earlier if ${indexStop}. `
       : `Plan: sell if ${indexStop}; a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)}, ${loss}. `;
   const room =
@@ -574,12 +579,17 @@ export function describeRiderBuy(input: {
       `${lots > 1 ? `is bought with ${lots} lots and ` : ''}is not sold on the day's average price checks. `
     : '';
   const wallText = riderWallText(candidate.index, candidate.side, input.wallTarget, params);
+  const follow = params.rider.wallExit?.follow !== false;
   const wallPlan =
     params.rider.wallExit === null
       ? ''
       : wallText === null
-        ? ` No option wall lies ahead now; it is checked again every 5 minutes, and the trade is also sold if ${candidate.index} comes near one.`
-        : ` Also sold, whatever the option price, ${wallText}. The wall is checked again every 5 minutes, and this level moves with it.`;
+        ? follow
+          ? ` No option wall lies ahead now; it is checked again every 5 minutes, and the trade is also sold if ${candidate.index} comes near one.`
+          : ' No option wall lies ahead now, so no wall sale is planned for this trade.'
+        : follow
+          ? ` Also sold, whatever the option price, ${wallText}. The wall is checked again every 5 minutes, and this level moves with it.`
+          : ` Also sold, whatever the option price, ${wallText}. This level stays where it is for the whole trade.`;
   const vwapPlan = strong
     ? ''
     : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, `;

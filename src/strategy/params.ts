@@ -110,9 +110,10 @@ export type RiderParams = {
    * Selling a rider trade at the option wall (the strike with the most open interest: calls above
    * for a call, puts below for a put). The wall is noted at the buy and read again at every
    * 5-minute review, as it moves during the day; the trade is sold at the first review with the
-   * index within `nearPct` of the wall, also inside the minimum hold. null turns it off.
+   * index within `nearPct` of the wall, also inside the minimum hold. With `follow` false the wall
+   * noted at the buy is kept all day instead of being read again. null turns it off.
    */
-  wallExit: { nearPct: number } | null;
+  wallExit: { nearPct: number; follow: boolean } | null;
   /**
    * Minutes after the buy when only the emergency stop below and the option wall above can sell a
    * rider trade: no `stopLossPct` stop, profit lock or VWAP exit, so a sharp early swing does not
@@ -136,6 +137,11 @@ export type RiderParams = {
   strongDayLots: number;
   /** No rider trade when the 8 market signals point against the side the future picks. */
   skipWhenSignalsAgainst: boolean;
+  /**
+   * No rider trade when the 15-minute trend (`chart.higherTrend`) points the other way: down for a
+   * call, up for a put. A flat or unknown trend does not block it.
+   */
+  skipWhenTrendAgainst: boolean;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
@@ -237,6 +243,14 @@ export type StrategyParams = {
   maxRiskPerUnitInr: number;
   /** ₹ per unit: fixed stop on the option price, buy price − this; 0 uses the chart stop. */
   stopLossInr: number;
+  /**
+   * With a fixed ₹ stop: widen it to this many normal 5-minute swings (ATR) of the index, times
+   * the option's delta, so ordinary noise does not sell the trade. Never under `stopLossInr`,
+   * never over `stopLossAtrMaxInr`. 0 keeps the plain `stopLossInr` stop.
+   */
+  stopLossAtrMultiple: number;
+  /** ₹ per unit: the widest the ATR stop above may go. */
+  stopLossAtrMaxInr: number;
   /** ₹ per unit: the stop-loss order sells with a limit this far below its trigger price. */
   stopLimitGapInr: number;
   /** A triggered stop-loss order still unfilled after this many seconds is re-priced to the bid. */
@@ -354,6 +368,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // About ₹1,050 on a 65-unit NIFTY lot with charges; past stopped trades lost ₹1,650–3,340.
   maxRiskPerUnitInr: 15,
   stopLossInr: 10,
+  // 2026-12-24: 4 of 6 bot trades 8–14 Dec were stopped within 15 minutes (2 within 1–2 minutes);
+  // the ₹10 stop was 0.46–0.91 of one 5-minute ATR in index terms. 1.2 ATR × delta puts it past
+  // normal noise, capped at ₹20. To be confirmed in replay before merging.
+  stopLossAtrMultiple: 1.2,
+  stopLossAtrMaxInr: 20,
   stopLimitGapInr: 5,
   stopRepriceSeconds: 5,
   // 21 real days: reviewing every 5 minutes with the ₹10 stop checked in between made +₹8,888,
@@ -468,7 +487,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // rider + bot: +₹92,216 against +₹119,260 without; rider alone +₹76,224 against +₹97,021, 33
     // of 49 won in both. A wall that moved nearer sold big runs early (6 Nov: +₹1,747 against
     // +₹16,212). With the wall fixed at the buy: +₹115,326, rider alone +₹99,039.
-    wallExit: { nearPct: 0.15 },
+    // 2026-12-24: `follow` false keeps the wall noted at the buy (60-session replay above:
+    // +₹115,326 against +₹92,216 for the moving wall).
+    wallExit: { nearPct: 0.15, follow: false },
     // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
     // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. A 5-minute
     // hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired (a −35% one did).
@@ -485,6 +506,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // against +₹116,733 at 1 lot, but worst day −₹8,321 against −₹4,236.
     strongDayLots: 1,
     skipWhenSignalsAgainst: true,
+    // 2026-12-24: 8–14 Dec, the rider call bought on 11 Dec against a falling 15-minute trend
+    // (gap −0.5%, VIX +3.9%) lost ₹3,766 at the 20% stop; with-trend rider trades won.
+    // To be confirmed in replay before merging.
+    skipWhenTrendAgainst: true,
     exitCheckMinutes: [0, 30],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,

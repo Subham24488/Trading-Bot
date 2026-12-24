@@ -22,7 +22,10 @@ import type { IndexReading } from './signals.js';
 export type RiderReading = Pick<
   IndexReading,
   'index' | 'futuresPrice' | 'vwap' | 'coreDataOk' | 'score'
->;
+> & {
+  /** The chart reading; only its 15-minute trend is used (`skipWhenTrendAgainst`). */
+  chart?: { higherTrend: 'up' | 'down' | 'flat' | null } | null;
+};
 
 export type RiderSkipReason =
   | 'rider-off'
@@ -31,7 +34,8 @@ export type RiderSkipReason =
   | 'rider-trade-done'
   | 'data-missing'
   | 'at-vwap'
-  | 'signals-against';
+  | 'signals-against'
+  | 'trend-against';
 
 export type RiderEntryDecision =
   | { action: 'BUY'; index: IndexOptionName; side: OptionSide; reading: RiderReading }
@@ -74,6 +78,12 @@ export function vwapSide(reading: RiderReading): OptionSide | null {
 /** True when the 8 market signals point against `side` (a negative score for calls). */
 export function signalsAgainst(reading: Pick<RiderReading, 'score'>, side: OptionSide): boolean {
   return side === 'CE' ? reading.score < 0 : reading.score > 0;
+}
+
+/** True when the 15-minute trend points against `side` (down for calls, up for puts). */
+export function trendAgainst(reading: Pick<RiderReading, 'chart'>, side: OptionSide): boolean {
+  const trend = reading.chart?.higherTrend ?? null;
+  return side === 'CE' ? trend === 'down' : trend === 'up';
 }
 
 /** Why a rider buy counts as a strong day. */
@@ -155,6 +165,7 @@ export function decideRiderEntry(
     return { action: 'SKIP', reason: 'data-missing' };
   }
   let against = false;
+  let trendBlocked = false;
   for (const reading of usable) {
     const side = vwapSide(reading);
     if (!side) {
@@ -164,9 +175,16 @@ export function decideRiderEntry(
       against = true;
       continue;
     }
+    if (rider.skipWhenTrendAgainst && trendAgainst(reading, side)) {
+      trendBlocked = true;
+      continue;
+    }
     return { action: 'BUY', index: reading.index, side, reading };
   }
-  return { action: 'SKIP', reason: against ? 'signals-against' : 'at-vwap' };
+  return {
+    action: 'SKIP',
+    reason: against ? 'signals-against' : trendBlocked ? 'trend-against' : 'at-vwap',
+  };
 }
 
 /** The rider's stop on the option price, a tick-rounded `stopLossPct` under the buy price. */
@@ -218,6 +236,9 @@ export function riderWallNow(
   },
   params: StrategyParams,
 ): number | null {
+  if (params.rider.wallExit !== null && params.rider.wallExit.follow === false) {
+    return position.wallTarget ?? null;
+  }
   const wall = position.side === 'CE' ? market.callWall : market.putWall;
   const strikes = market.chain.filter((row) => row.side === position.side);
   if (wall === null || strikes.length === 0 || strikes.some((row) => !(row.oi > 0))) {

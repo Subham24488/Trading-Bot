@@ -240,6 +240,45 @@ describe('rider trades beside the bot', () => {
   });
 });
 
+describe('rider 15-minute trend filter (2026-12-24)', () => {
+  const trend = (higherTrend: 'up' | 'down' | 'flat' | null) => ({ chart: { higherTrend } });
+
+  it('skips a call against a falling 15-minute trend and a put against a rising one', () => {
+    expect(entryAt('10:00', { readings: [reading(trend('down'))] })).toEqual({
+      action: 'SKIP',
+      reason: 'trend-against',
+    });
+    expect(
+      entryAt('10:00', {
+        readings: [reading({ futuresPrice: 24_950, score: -2, ...trend('up') })],
+      }),
+    ).toEqual({ action: 'SKIP', reason: 'trend-against' });
+  });
+
+  it('buys with the trend, on a flat trend, or with no chart reading', () => {
+    expect(entryAt('10:00', { readings: [reading(trend('up'))] }).action).toBe('BUY');
+    expect(entryAt('10:00', { readings: [reading(trend('flat'))] }).action).toBe('BUY');
+    expect(entryAt('10:00', { readings: [reading(trend(null))] }).action).toBe('BUY');
+    expect(entryAt('10:00', { readings: [reading({ chart: null })] }).action).toBe('BUY');
+    expect(entryAt('10:00').action).toBe('BUY');
+  });
+
+  it('buys against the trend with skipWhenTrendAgainst off', () => {
+    const off: StrategyParams = { ...on, rider: { ...on.rider, skipWhenTrendAgainst: false } };
+    expect(
+      decideRiderEntry(
+        {
+          now: ist(DAY, '10:00'),
+          readings: [reading(trend('down'))],
+          flat: true,
+          riderTradesToday: 0,
+        },
+        off,
+      ).action,
+    ).toBe('BUY');
+  });
+});
+
 describe('rider confidence tiers', () => {
   it('skips when the 8 market signals point against the side, unless switched off', () => {
     expect(entryAt('10:00', { readings: [reading({ score: -1 })] })).toEqual({
@@ -416,9 +455,13 @@ describe('rider minimum hold (15 minutes, −45% emergency stop)', () => {
 describe('rider sale at the option wall (2026-12-21)', () => {
   const walls = { callWall: 26_000, putWall: 25_800 };
   const off: StrategyParams = { ...on, rider: { ...on.rider, wallExit: null } };
+  const follow: StrategyParams = {
+    ...on,
+    rider: { ...on.rider, wallExit: { nearPct: 0.15, follow: true } },
+  };
 
   it('notes the call wall for a call and the put wall for a put', () => {
-    expect(on.rider.wallExit).toEqual({ nearPct: 0.15 });
+    expect(on.rider.wallExit).toEqual({ nearPct: 0.15, follow: false });
     expect(riderWallTarget({ side: 'CE', spot: 25_861, ...walls }, on)).toBe(26_000);
     expect(riderWallTarget({ side: 'PE', spot: 25_861, ...walls }, on)).toBe(25_800);
   });
@@ -435,7 +478,22 @@ describe('rider sale at the option wall (2026-12-21)', () => {
     expect(riderWallTarget({ side: 'CE', spot: null, ...walls }, on)).toBeNull();
   });
 
+  it('keeps the wall noted at the buy when follow is false (the default)', () => {
+    const chain = [
+      { side: 'CE' as const, oi: 900_000 },
+      { side: 'PE' as const, oi: 700_000 },
+    ];
+    const put = { side: 'PE' as const, entrySpot: 25_861, wallTarget: 25_800 };
+    const seen = (putWall: number | null) => ({ callWall: 26_000, putWall, chain });
+    expect(riderWallNow(put, seen(25_700), on)).toBe(25_800);
+    expect(riderWallNow(put, seen(25_850), on)).toBe(25_800);
+    expect(
+      riderWallNow({ side: 'PE', entrySpot: 25_861, wallTarget: null }, seen(25_700), on),
+    ).toBeNull();
+  });
+
   it('reads the wall again at a review and follows it when it moves', () => {
+    const on = follow;
     const chain = [
       { side: 'CE' as const, oi: 900_000 },
       { side: 'PE' as const, oi: 700_000 },

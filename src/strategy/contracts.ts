@@ -102,6 +102,23 @@ function formatRupees(value: number): string {
 }
 
 /**
+ * The fixed ₹ stop per unit: `stopLossInr`, widened to `stopLossAtrMultiple` normal 5-minute
+ * swings of the index times the option's delta when that is larger, up to `stopLossAtrMaxInr`.
+ */
+export function fixedStopInr(
+  delta: number,
+  atr: number,
+  params: Pick<StrategyParams, 'stopLossInr' | 'stopLossAtrMultiple' | 'stopLossAtrMaxInr'>,
+): number {
+  const base = params.stopLossInr;
+  if (!(params.stopLossAtrMultiple > 0) || !(atr > 0) || !(delta > 0)) {
+    return base;
+  }
+  const atrStop = params.stopLossAtrMultiple * atr * Math.abs(delta);
+  return round2(Math.max(base, Math.min(atrStop, Math.max(base, params.stopLossAtrMaxInr))));
+}
+
+/**
  * The ₹ room check and the loss limit for one contract. The move the ₹ take-profit (or the ₹
  * profit lock without one) needs must be of normal size, and outside pullback mode the option
  * must also be able to gain it before the next level. The stop is fixed at `stopLossInr` below
@@ -137,7 +154,9 @@ function planContract(
     };
   }
   const fixedStop = params.stopLossInr > 0;
-  const riskPerUnit = fixedStop ? params.stopLossInr : delta * plan.riskPoints + spread;
+  const riskPerUnit = fixedStop
+    ? fixedStopInr(delta, plan.atr, params)
+    : delta * plan.riskPoints + spread;
   if (!fixedStop && riskPerUnit > params.maxRiskPerUnitInr) {
     return {
       code: 'risk-too-wide',
