@@ -218,11 +218,10 @@ export type OpenTradeRecord = {
   tuuid: string | null;
 };
 
-/** The position left open by the latest BUY/HOLD row (EXIT/SKIP ⇒ flat), with its entry row. */
-export async function findOpenTrade(simulationId?: string): Promise<OpenTradeRecord | null> {
-  const run = runFilter(simulationId);
-  const latest = await database.llmTradeDecision.findFirst({
-    where: run,
+/** The newest row that fits `where`. */
+function newestRow(where: Prisma.LlmTradeDecisionWhereInput) {
+  return database.llmTradeDecision.findFirst({
+    where,
     orderBy: [{ decidedAt: 'desc' }, { asOf: 'desc' }],
     select: {
       symbol: true,
@@ -234,11 +233,48 @@ export async function findOpenTrade(simulationId?: string): Promise<OpenTradeRec
       tuuid: true,
     },
   });
-  if (!latest || (latest.action !== 'BUY' && latest.action !== 'HOLD')) {
-    return null;
+}
+
+/**
+ * The open trades, oldest first: the one behind the newest row (EXIT/SKIP ⇒ it is closed), and any
+ * other bought since the last SKIP that has no EXIT. A SKIP is stored only while no trade is open.
+ * There are two while the rider's second trade (`rider.secondTrade`) runs beside its first.
+ */
+export async function findOpenTrades(simulationId?: string): Promise<OpenTradeRecord[]> {
+  const run = runFilter(simulationId);
+  const latest = await newestRow(run);
+  if (!latest || latest.action === 'SKIP') {
+    return [];
   }
+  const open = latest.action === 'EXIT' ? [] : [await openTradeRecord(run, latest)];
+  const lastSkip = await newestRow({ ...run, action: 'SKIP' });
+  const bought = await database.llmTradeDecision.findMany({
+    where: {
+      ...run,
+      action: 'BUY',
+      ...(lastSkip ? { decidedAt: { gte: lastSkip.decidedAt } } : {}),
+    },
+    select: { tuuid: true },
+  });
+  for (const { tuuid } of bought) {
+    const newest =
+      tuuid === null || tuuid === latest.tuuid ? null : await newestRow({ ...run, tuuid });
+    if (newest && newest.action !== 'EXIT') {
+      open.push(await openTradeRecord(run, newest));
+    }
+  }
+  return open.sort((left, right) => left.enteredAt.getTime() - right.enteredAt.getTime());
+}
+
+/** An open trade from its newest row, with its BUY and the prices of its HOLDs. */
+async function openTradeRecord(
+  run: Prisma.LlmTradeDecisionWhereInput,
+  latest: NonNullable<Awaited<ReturnType<typeof newestRow>>>,
+): Promise<OpenTradeRecord> {
+  // By trade id, as two trades can hold the same option; rows from before the id by symbol.
+  const own = latest.tuuid ? { tuuid: latest.tuuid } : { symbol: latest.symbol };
   const entry = await database.llmTradeDecision.findFirst({
-    where: { ...run, symbol: latest.symbol, action: 'BUY', decidedAt: { lte: latest.decidedAt } },
+    where: { ...run, ...own, action: 'BUY', decidedAt: { lte: latest.decidedAt } },
     orderBy: [{ decidedAt: 'desc' }, { asOf: 'desc' }],
     select: {
       asOf: true,
@@ -252,7 +288,7 @@ export async function findOpenTrade(simulationId?: string): Promise<OpenTradeRec
   const holds = await database.llmTradeDecision.findMany({
     where: {
       ...run,
-      symbol: latest.symbol,
+      ...own,
       action: 'HOLD',
       decidedAt: { gte: entry?.decidedAt ?? latest.decidedAt },
     },

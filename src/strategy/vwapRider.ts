@@ -2,6 +2,7 @@ import type { IndexOptionName } from '../instruments/kiteIndexUnderlyings.js';
 import { atLevel } from './analystLevelExit.js';
 import { istClock } from './clock.js';
 import { TICK, type ChainQuote } from './contracts.js';
+import type { OpenPosition } from './decisionEngine.js';
 import type { OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
@@ -14,9 +15,10 @@ import type { IndexReading } from './signals.js';
  * `stopLossPct` under its buy price, moved up when the index reaches the option wall (`wallExit`,
  * read again at every 5-minute review). After that it is sold at the first of: that stop-loss (also
  * raised by the profit lock once `lockFromInr` up), the future closing on the wrong side of VWAP at
- * a half-hour mark or an extra check (`extraExitChecks`: 10:15, 10:20, 10:25), or
- * `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot held a trade in 41 of 82 rallies
- * and kept 15% of their points; with the rider, 50 and 29%.
+ * a half-hour mark or an extra check (`extraExitChecks`: 15, 20 and 25 minutes after the buy), or
+ * `squareOffMinute`. A second trade (`rider.secondTrade`) may follow at 12:00, only while the first
+ * is still open and only on its side. In the 45-session replay of 2026-11-30 the bot held a trade in
+ * 41 of 82 rallies and kept 15% of their points; with the rider, 50 and 29%.
  */
 
 /** What the rider reads from an index: its futures price against today's futures VWAP. */
@@ -32,7 +34,9 @@ export type RiderSkipReason =
   | 'rider-trade-done'
   | 'data-missing'
   | 'at-vwap'
-  | 'signals-against';
+  | 'signals-against'
+  | 'first-trade-not-open'
+  | 'other-side';
 
 export type RiderEntryDecision =
   | { action: 'BUY'; index: IndexOptionName; side: OptionSide; reading: RiderReading }
@@ -47,6 +51,11 @@ export type RiderExitCheck = { action: 'EXIT'; reason: RiderExitReason } | { act
  * 5-minute slot) still counts, so a delayed start does not skip the day.
  */
 const CHECK_WINDOW_MINUTES = 5;
+
+function atCheckTime(now: Date, checkMinute: number): boolean {
+  const { minute } = istClock(now);
+  return minute >= checkMinute && minute < checkMinute + CHECK_WINDOW_MINUTES;
+}
 
 /**
  * Whether the rider runs, from `RIDER_ENABLED` and `RIDER_LIVE`: it is off unless asked for, and in
@@ -174,8 +183,7 @@ export function decideRiderEntry(
   if (!rider.enabled) {
     return { action: 'SKIP', reason: 'rider-off' };
   }
-  const minute = istClock(input.now).minute;
-  if (minute < rider.checkMinute || minute >= rider.checkMinute + CHECK_WINDOW_MINUTES) {
+  if (!atCheckTime(input.now, rider.checkMinute)) {
     return { action: 'SKIP', reason: 'not-check-time' };
   }
   if (!input.flat) {
@@ -184,7 +192,53 @@ export function decideRiderEntry(
   if (input.riderTradesToday >= rider.maxTradesPerDay) {
     return { action: 'SKIP', reason: 'rider-trade-done' };
   }
-  const usable = input.readings.filter(
+  return pickRiderSide(input.readings, params);
+}
+
+/**
+ * The rider's second trade (`rider.secondTrade`): at its check time it follows the same side rules
+ * as the first, but only while that one is still open, and only on its side.
+ */
+export function decideSecondRiderEntry(
+  input: {
+    now: Date;
+    readings: readonly RiderReading[];
+    openTrades: readonly Pick<OpenPosition, 'setup' | 'side'>[];
+    riderTradesToday: number;
+  },
+  params: StrategyParams,
+): RiderEntryDecision {
+  const { rider } = params;
+  if (!rider.enabled || rider.secondTrade === null) {
+    return { action: 'SKIP', reason: 'rider-off' };
+  }
+  if (!atCheckTime(input.now, rider.secondTrade.checkMinute)) {
+    return { action: 'SKIP', reason: 'not-check-time' };
+  }
+  if (input.riderTradesToday > rider.maxTradesPerDay) {
+    return { action: 'SKIP', reason: 'rider-trade-done' };
+  }
+  const [first, ...others] = input.openTrades;
+  if (first?.setup !== 'vwap-rider' || others.length > 0) {
+    return { action: 'SKIP', reason: 'first-trade-not-open' };
+  }
+  const decision = pickRiderSide(input.readings, params);
+  return decision.action === 'BUY' && decision.side !== first.side
+    ? { action: 'SKIP', reason: 'other-side' }
+    : decision;
+}
+
+/** The settings the second trade is bought with: its own check time and option price. */
+export function secondTradeParams(params: StrategyParams): StrategyParams {
+  return { ...params, rider: { ...params.rider, ...params.rider.secondTrade } };
+}
+
+/** The first index whose future is clearly on one side of VWAP, with the signals not against it. */
+function pickRiderSide(
+  readings: readonly RiderReading[],
+  params: StrategyParams,
+): RiderEntryDecision {
+  const usable = readings.filter(
     (reading) => reading.coreDataOk && reading.futuresPrice !== null && reading.vwap !== null,
   );
   if (usable.length === 0) {
@@ -196,7 +250,7 @@ export function decideRiderEntry(
     if (!side) {
       continue;
     }
-    if (rider.skipWhenSignalsAgainst && signalsAgainst(reading, side)) {
+    if (params.rider.skipWhenSignalsAgainst && signalsAgainst(reading, side)) {
       against = true;
       continue;
     }
@@ -287,6 +341,13 @@ export function inRiderMinHold(
   return endsAt !== null && now.getTime() < endsAt.getTime();
 }
 
+/** The minutes of the day (IST) of a trade's extra VWAP checks (`extraExitChecks`). */
+export function riderExtraChecks(enteredAt: Date, params: StrategyParams): number[] {
+  // Counted from the 5-minute cycle that bought it, which may have run a few minutes late.
+  const cycle = Math.floor(istClock(enteredAt).minute / CHECK_WINDOW_MINUTES);
+  return params.rider.extraExitChecks.map((minutes) => cycle * CHECK_WINDOW_MINUTES + minutes);
+}
+
 /** The contract whose ask is nearest `targetPremium`; ties go to the cheaper one. */
 export function nearestToTargetPremium<T extends { ask: number | null }>(
   contracts: readonly T[],
@@ -338,7 +399,7 @@ export function checkRiderExit(
   }
   const atMark =
     rider.exitCheckMinutes.includes(clock.minute % 60) ||
-    rider.extraExitChecks.includes(clock.minute);
+    riderExtraChecks(input.position.enteredAt, params).includes(clock.minute);
   if (atMark && heldMinutes > 0 && input.reading) {
     const side = vwapSide(input.reading);
     if (side !== null && side !== input.position.side) {

@@ -540,7 +540,7 @@ describe('SimulationService', () => {
         params: { ...DEFAULT_STRATEGY, rider: { ...DEFAULT_STRATEGY.rider, enabled: true } },
       });
       const result = await simulator.run({ date: DAY, indexes: ['NIFTY'] });
-      const [rider, ...rest] = result.trades;
+      const [rider, second, ...rest] = result.trades;
       // The 10:00 cycle on the uptrend day: futures above VWAP, so a call.
       expect(rider).toMatchObject({
         setup: 'vwap-rider',
@@ -552,9 +552,17 @@ describe('SimulationService', () => {
       expect(new Date(rider!.exitAt!).getTime()).toBeLessThanOrEqual(
         new Date(ist(DAY, '15:10').getTime() + 20_000).getTime(),
       );
+      // It was still open at 12:00, so the rider bought its second call.
+      expect(second).toMatchObject({
+        setup: 'vwap-rider',
+        buyAt: new Date(ist(DAY, '12:00').getTime() + 20_000).toISOString(),
+      });
+      expect(second?.symbol).toMatch(/CE$/);
+      expect(second?.tuuid).not.toBe(rider?.tuuid);
+      expect(rider!.exitAt! > second!.buyAt).toBe(true);
       for (const trade of rest) {
         expect(trade.setup).toBe('bot');
-        expect(trade.buyAt >= rider!.exitAt!).toBe(true);
+        expect(trade.buyAt >= rider!.exitAt! && trade.buyAt >= second!.exitAt!).toBe(true);
       }
     } finally {
       vi.useRealTimers();

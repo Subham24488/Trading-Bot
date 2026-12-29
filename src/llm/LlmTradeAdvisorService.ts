@@ -26,7 +26,7 @@ import {
 } from './schemas.js';
 import {
   findDecisionsSince,
-  findOpenTrade,
+  findOpenTrades,
   formatIstTimestamp,
   persistDecisions,
   writeUniverseFile,
@@ -143,6 +143,7 @@ import {
   bigStocksShare,
   checkRiderExit,
   decideRiderEntry,
+  decideSecondRiderEntry,
   riderLots,
   riderPremiumStop,
   riderStrongDayReasons,
@@ -150,6 +151,8 @@ import {
   riderWallNow,
   riderWallReached,
   riderWallTarget,
+  secondTradeParams,
+  type RiderEntryDecision,
   type RiderStrongDayReason,
 } from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
@@ -206,7 +209,7 @@ const MONITOR_INTERVAL_MS = 15_000;
 /** Window searched for the last 5-minute bar before the square-off of a stale position. */
 const SQUARE_OFF_LOOKBACK_MS = 30 * 60_000;
 
-/** The single open trade; `tuuid` ties its BUY, HOLDs and EXIT rows together. */
+/** An open trade; `tuuid` ties its BUY, HOLDs and EXIT rows together. */
 type OpenTrade = OpenPosition & {
   tuuid: string;
   /** The stop-loss order has seen every trade before this time; raising the stop moves it to now. */
@@ -314,8 +317,11 @@ export class LlmTradeAdvisorService {
   /** Serialises the decision cycle and the 15-second monitor. */
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
-  /** At most one open trade: while set, cycles only HOLD or EXIT it and never BUY. */
-  private position: OpenTrade | null = null;
+  /**
+   * The open trades, oldest first. While there is one, cycles only HOLD or EXIT it and never BUY,
+   * except for the rider's second trade (`rider.secondTrade`), which runs beside its first.
+   */
+  private openTrades: OpenTrade[] = [];
   private includedSymbols: string[] = [];
   private sessionStartPayload: { instruments: SessionInstrument[] } = { instruments: [] };
   private watchlistFile: string | null = null;
@@ -926,7 +932,7 @@ export class LlmTradeAdvisorService {
       })),
       watchlistFile: this.watchlistFile,
       book: this.book,
-      tuuid: this.position?.tuuid ?? null,
+      tuuid: this.openTrades[0]?.tuuid ?? null,
     };
   }
 
@@ -956,7 +962,7 @@ export class LlmTradeAdvisorService {
     this.loopGeneration += 1;
     const generation = this.loopGeneration;
     try {
-      await this.runExclusive(() => this.restoreOpenPosition());
+      await this.runExclusive(() => this.restoreOpenTrades());
       await this.runExclusive(() => this.runDecisionCycle());
     } catch (error: unknown) {
       this.stop();
@@ -974,7 +980,7 @@ export class LlmTradeAdvisorService {
         intervalMinutes: config.llm.decisionIntervalMinutes,
         openPositionIntervalMinutes: this.params.openPositionCycleMinutes,
         indexes: this.decisionIndexes,
-        openSymbol: this.position?.symbol ?? null,
+        openSymbols: this.openTrades.map((trade) => trade.symbol),
         paramsVersion: paramsVersion(this.params),
       },
       'Started rules-based options decision loop (top-ranked strike, no AI model). Store-only.',
@@ -1010,7 +1016,7 @@ export class LlmTradeAdvisorService {
 
   /** `openPositionCycleMinutes` while a trade is open; otherwise the .env interval. */
   private cycleIntervalMinutes(): number {
-    return this.position
+    return this.openTrades.length > 0
       ? this.params.openPositionCycleMinutes
       : config.llm.decisionIntervalMinutes;
   }
@@ -1037,7 +1043,10 @@ export class LlmTradeAdvisorService {
    * has sold since, stores nothing unless it falls on the .env interval.
    */
   private async runScheduledCycle(slot: Date): Promise<number> {
-    if (!this.position && istClock(slot).minute % config.llm.decisionIntervalMinutes !== 0) {
+    if (
+      this.openTrades.length === 0 &&
+      istClock(slot).minute % config.llm.decisionIntervalMinutes !== 0
+    ) {
       return 0;
     }
     return this.runDecisionCycle();
@@ -1058,7 +1067,7 @@ export class LlmTradeAdvisorService {
     this.decisionIndexes = input.indexes.length > 0 ? [...input.indexes] : [...INDEX_OPTION_NAMES];
     this.dayRows = null;
     this.trendDays = null;
-    await this.restoreOpenPosition();
+    await this.restoreOpenTrades();
     await this.runDecisionCycle();
     const nextSlot = () => {
       const now = this.now();
@@ -1067,9 +1076,9 @@ export class LlmTradeAdvisorService {
     let slot = nextSlot();
     let monitorAt = this.now().getTime() + MONITOR_INTERVAL_MS;
     while (slot <= input.end) {
-      if (this.position && monitorAt < slot.getTime()) {
+      if (this.openTrades.length > 0 && monitorAt < slot.getTime()) {
         input.advanceTo(new Date(monitorAt));
-        await this.checkOpenPositionNow('monitor');
+        await this.checkOpenTradesNow('monitor');
       } else {
         input.advanceTo(slot);
         await this.runScheduledCycle(slot);
@@ -1079,25 +1088,46 @@ export class LlmTradeAdvisorService {
       while (monitorAt <= this.now().getTime()) {
         monitorAt += MONITOR_INTERVAL_MS;
       }
-      const repriceAt = this.stopRepriceAt();
-      if (repriceAt !== null && repriceAt > this.now().getTime()) {
-        monitorAt = Math.min(monitorAt, repriceAt);
+      for (const trade of this.openTrades) {
+        const repriceAt = this.stopRepriceAt(trade);
+        if (repriceAt !== null && repriceAt > this.now().getTime()) {
+          monitorAt = Math.min(monitorAt, repriceAt);
+        }
       }
     }
   }
 
-  /** When a triggered, unfilled stop-loss order is due to be re-priced to the bid; else null. */
-  private stopRepriceAt(): number | null {
-    const triggeredAt = this.position?.stopTriggeredAt;
-    return triggeredAt ? triggeredAt.getTime() + this.params.stopRepriceSeconds * 1_000 : null;
+  /** When a trade's triggered, unfilled stop-loss order is due to be re-priced to the bid; else null. */
+  private stopRepriceAt({ stopTriggeredAt }: OpenTrade): number | null {
+    return stopTriggeredAt
+      ? stopTriggeredAt.getTime() + this.params.stopRepriceSeconds * 1_000
+      : null;
+  }
+
+  /**
+   * Runs `check` for each open trade. A failure in one does not leave the other unchecked: its
+   * error is thrown once all are done.
+   */
+  private async forEachOpenTrade(check: (trade: OpenTrade) => Promise<void>): Promise<void> {
+    const errors: unknown[] = [];
+    for (const trade of [...this.openTrades]) {
+      try {
+        await check(trade);
+      } catch (error: unknown) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) {
+      throw errors[0];
+    }
   }
 
   private async monitorTick(): Promise<void> {
-    if (!this.running || !this.position || this.queued > 0) {
+    if (!this.running || this.openTrades.length === 0 || this.queued > 0) {
       return;
     }
     try {
-      await this.runExclusive(() => this.checkOpenPositionNow('monitor'));
+      await this.runExclusive(() => this.checkOpenTradesNow('monitor'));
     } catch (error: unknown) {
       this.logger.error({ err: error }, 'Position monitor check failed.');
     }
@@ -1107,23 +1137,24 @@ export class LlmTradeAdvisorService {
   public async runDecisionCycle(): Promise<number> {
     const now = this.now();
     const clock = istClock(now);
-    const open = this.position;
+    const open = [...this.openTrades];
+    const flat = open.length === 0;
     const outsideDecisionHours =
       !clock.isWeekday ||
       clock.minute < this.params.entryStartMinute ||
       clock.minute > this.params.squareOffMinute;
-    if (!open && outsideDecisionHours) {
+    if (flat && outsideDecisionHours) {
       return 0;
     }
 
-    // An open trade is the only thing analysed until it is sold: its index alone, HOLD or EXIT.
-    const indexes = open ? [open.index] : this.decisionIndexes;
+    // Open trades are the only thing analysed until they are sold: their index alone, HOLD or EXIT.
+    const indexes = flat ? this.decisionIndexes : [...new Set(open.map((trade) => trade.index))];
     const view = await this.feed.load(indexes, now, {
-      extraSymbols: open ? [open.symbol] : [],
+      extraSymbols: open.map((trade) => trade.symbol),
       newsLookbackMinutes: this.params.newsLookbackMinutes,
       minTradingDaysToExpiry: this.params.minTradingDaysToExpiry,
     });
-    if (!open && !view.isTradingDay) {
+    if (flat && !view.isTradingDay) {
       this.logger.info(
         { dataGaps: view.dataGaps },
         'No market data for today yet; nothing stored.',
@@ -1139,9 +1170,14 @@ export class LlmTradeAdvisorService {
         trendDays[reading.index] = reading.trendDay;
       }
     }
-    return open
-      ? this.reviewOpenPosition(open, view, readings, now)
-      : this.lookForEntry(view, readings, now);
+    if (flat) {
+      return this.lookForEntry(view, readings, now);
+    }
+    let stored = 0;
+    await this.forEachOpenTrade(async (trade) => {
+      stored += await this.reviewOpenPosition(trade, view, readings, now);
+    });
+    return stored + (await this.lookForSecondRiderTrade(view, readings, now));
   }
 
   private async lookForEntry(
@@ -1333,17 +1369,59 @@ export class LlmTradeAdvisorService {
       {
         now,
         readings,
-        flat: this.position === null,
+        flat: this.openTrades.length === 0,
         riderTradesToday: riderTradesToday(rows, now),
       },
       this.params,
     );
+    return this.buyForRider(decision, view, readings, now);
+  }
+
+  /**
+   * After the open trades were reviewed: the rider's second trade (`rider.secondTrade`), bought at
+   * its check time beside the first one if that is still open. Returns the rows stored. When it
+   * does not buy only the log says why: a SKIP row would mean that no trade is open.
+   */
+  private async lookForSecondRiderTrade(
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+  ): Promise<number> {
+    const decision = decideSecondRiderEntry(
+      {
+        now,
+        readings,
+        // A trade whose stop-loss order has triggered is as good as sold.
+        openTrades: this.openTrades.filter((trade) => trade.stopTriggeredAt === null),
+        riderTradesToday: riderTradesToday(await this.todayRows(now), now),
+      },
+      this.params,
+    );
+    const [firstTrade] = this.openTrades;
+    const stored = await this.buyForRider(decision, view, readings, now, firstTrade);
+    return typeof stored === 'number' ? stored : 0;
+  }
+
+  /**
+   * Buys what the rider decided. `firstTrade`: its first trade of the day, still open, when this is
+   * the second. Returns the rows stored; when it does not buy, a string says why for the SKIP text
+   * (only when the big stocks stopped it; otherwise null).
+   */
+  private async buyForRider(
+    decision: RiderEntryDecision,
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+    firstTrade?: OpenTrade,
+  ): Promise<number | string | null> {
+    const noTrade = `VWAP rider: no ${firstTrade ? 'second ' : ''}trade.`;
     if (decision.action === 'SKIP') {
       if (decision.reason !== 'rider-off' && decision.reason !== 'not-check-time') {
-        this.logger.info({ reason: decision.reason }, 'VWAP rider: no trade.');
+        this.logger.info({ reason: decision.reason }, noTrade);
       }
       return null;
     }
+    const params = firstTrade ? secondTradeParams(this.params) : this.params;
     const data = view.indexes.find((item) => item.index === decision.index);
     const reading = readings.find((item) => item.index === decision.index);
     const { candidates, rejected } =
@@ -1359,21 +1437,28 @@ export class LlmTradeAdvisorService {
               indexDaily: view.indexDaily[decision.index] ?? [],
               rankBy: 'premium',
             },
-            this.params,
+            params,
           )
         : { candidates: [], rejected: [] };
     if (!reading || candidates.length === 0) {
       this.logger.info(
         { index: decision.index, side: decision.side, rejected: summarizeRejections(rejected) },
-        'VWAP rider: no contract passed the checks; the bot looks for its own entry.',
+        firstTrade
+          ? 'VWAP rider: no contract passed the checks for a second trade.'
+          : 'VWAP rider: no contract passed the checks; the bot looks for its own entry.',
       );
       return null;
     }
-    const bigStocksPct = await this.loadBigStocksPct(decision.index, decision.side, now);
+    const bigStocksPct = await this.loadBigStocksPct(
+      decision.index,
+      decision.side,
+      now,
+      params.rider.checkMinute,
+    );
     if (bigStocksPct !== null && bigStocksAgainst(bigStocksPct, this.params)) {
       this.logger.info(
         { reason: 'big-stocks-against', index: decision.index, side: decision.side, bigStocksPct },
-        'VWAP rider: no trade.',
+        noTrade,
       );
       return describeBigStocksSkip(decision.side, bigStocksPct, this.params);
     }
@@ -1397,6 +1482,7 @@ export class LlmTradeAdvisorService {
       riderStrongDay,
       strongDayReasons,
       bigStocksPct,
+      ...(firstTrade ? { firstTrade } : {}),
     });
   }
 
@@ -1408,8 +1494,9 @@ export class LlmTradeAdvisorService {
     index: IndexOptionName,
     side: OptionSide,
     now: Date,
+    checkMinute: number,
   ): Promise<number | null> {
-    const { bigStocks: rule, checkMinute } = this.params.rider;
+    const { bigStocks: rule } = this.params.rider;
     // The weights are NIFTY's, so they say nothing about another index.
     if (rule === null || index !== 'NIFTY') {
       return null;
@@ -1597,7 +1684,7 @@ export class LlmTradeAdvisorService {
         }),
       },
     });
-    this.applyDecisionState('HOLD', position.symbol, position.token);
+    this.applyDecisionState('HOLD');
     this.logDecision('HOLD', now, {
       symbol: position.symbol,
       tuuid: position.tuuid,
@@ -1718,22 +1805,34 @@ export class LlmTradeAdvisorService {
   }
 
   /**
-   * 15-second monitor: only the stop-loss order placed at BUY (and stale/15:15). The start-up
-   * check of a restored position runs every exit rule.
+   * 15-second monitor: only the stop-loss orders placed at BUY (and stale/15:15). The start-up
+   * check of restored trades runs every exit rule.
    */
-  private async checkOpenPositionNow(trigger: 'monitor' | 'startup'): Promise<void> {
-    const position = this.position;
-    if (!position) {
+  private async checkOpenTradesNow(trigger: 'monitor' | 'startup'): Promise<void> {
+    const symbols = this.openTrades.map((trade) => trade.symbol);
+    if (symbols.length === 0) {
       return;
     }
     const now = this.now();
-    let quote: MarketQuote | null = null;
+    let quotes: Record<string, MarketQuote> = {};
     let spots: Partial<Record<IndexOptionName, number>> = {};
     try {
-      ({ quote, spots } = await this.feed.quotePosition(position.symbol));
+      ({ quotes, spots } = await this.feed.quotePositions(symbols));
     } catch (error: unknown) {
-      this.logger.warn({ err: error, symbol: position.symbol }, 'Position quote failed.');
+      this.logger.warn({ err: error, symbols }, 'Position quote failed.');
     }
+    await this.forEachOpenTrade((trade) =>
+      this.checkOpenTradeNow(trade, quotes[trade.symbol] ?? null, spots, now, trigger),
+    );
+  }
+
+  private async checkOpenTradeNow(
+    position: OpenTrade,
+    quote: MarketQuote | null,
+    spots: Partial<Record<IndexOptionName, number>>,
+    now: Date,
+    trigger: 'monitor' | 'startup',
+  ): Promise<void> {
     // A position from an earlier day is sold at once; today's prices must not move its best/worst.
     const stale = istClock(position.enteredAt).ymd < istClock(now).ymd;
     if (trigger === 'monitor') {
@@ -1785,7 +1884,7 @@ export class LlmTradeAdvisorService {
           now,
         )
       : [];
-    const repriceAt = this.stopRepriceAt();
+    const repriceAt = this.stopRepriceAt(position);
     const check = checkStopOrder(
       {
         now,
@@ -1836,13 +1935,19 @@ export class LlmTradeAdvisorService {
     timer.unref?.();
   }
 
-  /** Rebuilds the open position from the DB on start; closes it at once if it is from an earlier day. */
-  private async restoreOpenPosition(): Promise<void> {
-    this.position = null;
-    const trade = await findOpenTrade(this.simulationId);
-    if (!trade) {
-      return;
+  /** Rebuilds the open trades from the DB on start; closes them at once if they are from an earlier day. */
+  private async restoreOpenTrades(): Promise<void> {
+    this.openTrades = [];
+    for (const trade of await findOpenTrades(this.simulationId)) {
+      await this.restoreOpenTrade(trade);
     }
+    const today = istClock(this.now()).ymd;
+    if (this.openTrades.some((trade) => istClock(trade.enteredAt).ymd < today)) {
+      await this.checkOpenTradesNow('startup');
+    }
+  }
+
+  private async restoreOpenTrade(trade: OpenTradeRecord): Promise<void> {
     const index = indexNameFromOptionSymbol(trade.symbol);
     const side = optionSideFromSymbol(trade.symbol);
     const buySnapshot = parseDecisionSnapshot(trade.buySnapshot);
@@ -1856,7 +1961,7 @@ export class LlmTradeAdvisorService {
     const seenPrices = [entryPrice, ...trade.holdPrices];
     // A strong-day rider trade was bought with more than 1 lot (its units are in `lotSize`).
     const boughtLots = buySnapshot?.entry?.lots ?? 1;
-    this.position = {
+    const position: OpenTrade = {
       tuuid: trade.tuuid ?? randomUUID(),
       symbol: trade.symbol,
       index,
@@ -1892,19 +1997,17 @@ export class LlmTradeAdvisorService {
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
     };
-    if (this.profitLockPrice(this.position) !== null || this.position.wallStop !== undefined) {
+    if (this.profitLockPrice(position) !== null || position.wallStop !== undefined) {
       // The stop was raised after the buy, so only prices since the last stored row count.
-      this.position.stopCheckedFrom = trade.latestAt;
+      position.stopCheckedFrom = trade.latestAt;
     }
-    this.applyDecisionState('HOLD', trade.symbol, trade.instrumentToken);
-    if (istClock(trade.enteredAt).ymd < istClock(this.now()).ymd) {
-      await this.checkOpenPositionNow('startup');
-    }
+    this.openTrades.push(position);
+    this.applyDecisionState('HOLD');
   }
 
   /**
    * Stores a SELL for an open trade that cannot be rebuilt (e.g. a leftover stock BUY or a row
-   * with no entry price), so the one-open-trade rule holds and the loop can trade again.
+   * with no entry price), so it does not count as open and the loop can trade again.
    */
   private async closeUnrestorableTrade(trade: OpenTradeRecord): Promise<void> {
     const now = this.now();
@@ -1942,10 +2045,10 @@ export class LlmTradeAdvisorService {
       trigger: 'startup',
       netPnlInr: null,
     });
-    this.applyDecisionState('EXIT', trade.symbol, trade.instrumentToken);
+    this.applyDecisionState('EXIT');
     this.logger.warn(
       { symbol: trade.symbol, tuuid, exitPrice: trade.lastPrice },
-      'Open trade could not be restored; stored a SELL for it so only one trade is ever open.',
+      'Open trade could not be restored; stored a SELL for it so the loop can trade again.',
     );
   }
 
@@ -1964,12 +2067,16 @@ export class LlmTradeAdvisorService {
     strongDayReasons?: RiderStrongDayReason[];
     /** VWAP rider only: % of NIFTY's biggest stocks that moved its way; null when not checked. */
     bigStocksPct?: number | null;
+    /** VWAP rider's second trade only: its first one, which is still open. */
+    firstTrade?: OpenTrade;
     /** Zone reversal only (a bot trade): the zone and the candle that turned at it. */
     zone?: { zone: Zone; pattern: CandlePatternName };
   }): Promise<number> {
-    if (this.position) {
+    // Only the rider's second trade is bought beside another, and only beside its first one.
+    const other = this.openTrades.find((trade) => trade !== input.firstTrade);
+    if (other) {
       throw new Error(
-        `A trade is already open (${this.position.symbol}, tuuid ${this.position.tuuid}); BUY refused.`,
+        `A trade is already open (${other.symbol}, tuuid ${other.tuuid}); BUY refused.`,
       );
     }
     const candidate = input.candidates[0];
@@ -1978,6 +2085,7 @@ export class LlmTradeAdvisorService {
     }
     const setup = input.setup ?? 'bot';
     const rider = setup === 'vwap-rider';
+    const riderParams = input.firstTrade ? secondTradeParams(this.params) : this.params;
     const onlyOne = input.candidates.length === 1;
     const pickedBy = onlyOne ? 'only-candidate' : 'top-ranked';
     const fillPrice = candidate.ask;
@@ -2065,7 +2173,8 @@ export class LlmTradeAdvisorService {
             lots,
             wallTarget,
             bigStocksPct: input.bigStocksPct ?? null,
-            params: this.params,
+            ...(input.firstTrade ? { firstTradeAt: input.firstTrade.enteredAt } : {}),
+            params: riderParams,
           })
         : describeBuy({
             now: input.now,
@@ -2103,7 +2212,7 @@ export class LlmTradeAdvisorService {
             chosen: candidate.symbol,
             pickedBy,
             pickerNote: rider
-              ? `VWAP rider: the ask nearest ₹${this.params.rider.targetPremium} of ${input.candidates.length}.`
+              ? `VWAP rider: the ask nearest ₹${riderParams.rider.targetPremium} of ${input.candidates.length}.`
               : onlyOne
                 ? 'Only one contract passed the checks.'
                 : this.params.botTargetPremium !== null
@@ -2131,7 +2240,7 @@ export class LlmTradeAdvisorService {
         }),
       },
     });
-    this.position = position;
+    this.openTrades.push(position);
     this.recordDayRow({
       action: 'BUY',
       decidedAt: input.now,
@@ -2142,7 +2251,7 @@ export class LlmTradeAdvisorService {
       setup,
     });
     this.lastQuotedPriceBySymbol[candidate.symbol] = candidate.ltp;
-    this.applyDecisionState('BUY', candidate.symbol, candidate.token);
+    this.applyDecisionState('BUY');
     // In the background: trading never waits for the sound.
     void this.siren?.play('BUY');
     this.logDecision('BUY', input.now, {
@@ -2192,9 +2301,10 @@ export class LlmTradeAdvisorService {
     reading: IndexReading | null;
     detail?: string;
   }): Promise<number> {
-    if (this.position) {
+    const [open] = this.openTrades;
+    if (open) {
       throw new Error(
-        `A trade is open (${this.position.symbol}, tuuid ${this.position.tuuid}); only HOLD or EXIT are allowed.`,
+        `A trade is open (${open.symbol}, tuuid ${open.tuuid}); only HOLD or EXIT are allowed.`,
       );
     }
     const shadow = input.leaning ? this.shadowContract(input.view, input.leaning) : null;
@@ -2243,7 +2353,7 @@ export class LlmTradeAdvisorService {
         }),
       },
     });
-    this.applyDecisionState('SKIP', symbol, null);
+    this.applyDecisionState('SKIP');
     this.logDecision('SKIP', input.now, {
       symbol,
       blockedBy: input.blockedBy,
@@ -2341,7 +2451,7 @@ export class LlmTradeAdvisorService {
         }),
       },
     });
-    this.position = null;
+    this.openTrades = this.openTrades.filter((trade) => trade !== position);
     this.recordDayRow({
       action: 'EXIT',
       decidedAt: input.now,
@@ -2351,7 +2461,7 @@ export class LlmTradeAdvisorService {
       netPnlInr,
       setup: position.setup ?? 'bot',
     });
-    this.applyDecisionState('EXIT', position.symbol, position.token);
+    this.applyDecisionState('EXIT');
     void this.siren?.play('EXIT');
     this.logDecision('EXIT', input.now, {
       symbol: position.symbol,
@@ -2584,17 +2694,17 @@ export class LlmTradeAdvisorService {
     };
   }
 
-  private applyDecisionState(action: string, symbol: string, token: number | null): void {
-    if (action === 'BUY' || action === 'HOLD') {
-      this.includedSymbols = [symbol];
+  /** Keeps the symbols on status and for the market-data session in step with the open trades. */
+  private applyDecisionState(action: 'BUY' | 'HOLD' | 'EXIT' | 'SKIP'): void {
+    if (this.openTrades.length > 0) {
+      const tokens = new Map(this.openTrades.map((trade) => [trade.symbol, trade.token] as const));
+      this.includedSymbols = [...tokens.keys()];
       this.sessionStartPayload = {
-        instruments: [
-          {
-            instrumentToken: token && token > 0 ? token : 0,
-            exchange: 'NFO',
-            tradingsymbol: symbol,
-          },
-        ],
+        instruments: [...tokens].map(([symbol, token]) => ({
+          instrumentToken: token && token > 0 ? token : 0,
+          exchange: 'NFO',
+          tradingsymbol: symbol,
+        })),
       };
       return;
     }

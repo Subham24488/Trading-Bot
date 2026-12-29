@@ -17,9 +17,11 @@ import {
   bigStocksShare,
   checkRiderExit,
   decideRiderEntry,
+  decideSecondRiderEntry,
   inRiderMinHold,
   isRiderStrongDay,
   nearestToTargetPremium,
+  riderExtraChecks,
   riderLots,
   riderStrongDayReasons,
   riderPremiumStop,
@@ -27,6 +29,7 @@ import {
   riderWallNow,
   riderWallReached,
   riderWallTarget,
+  secondTradeParams,
   type RiderReading,
 } from '../src/strategy/vwapRider.js';
 import { ist } from './marketFixtures.js';
@@ -105,6 +108,86 @@ describe('decideRiderEntry', () => {
       action: 'SKIP',
       reason: 'at-vwap',
     });
+  });
+});
+
+describe('decideSecondRiderEntry', () => {
+  const firstCall = { setup: 'vwap-rider', side: 'CE' } as const;
+  function secondAt(
+    hhmm: string,
+    overrides: Partial<Parameters<typeof decideSecondRiderEntry>[0]> = {},
+    params = on,
+  ) {
+    return decideSecondRiderEntry(
+      {
+        now: ist(DAY, hhmm),
+        readings: [reading()],
+        openTrades: [firstCall],
+        riderTradesToday: 1,
+        ...overrides,
+      },
+      params,
+    );
+  }
+
+  it('buys at 12:00 on the side of the first trade while that is open', () => {
+    expect(secondAt('12:00')).toMatchObject({ action: 'BUY', index: 'NIFTY', side: 'CE' });
+    expect(secondAt('12:04').action).toBe('BUY');
+    for (const time of ['10:00', '11:55', '12:05', '13:00']) {
+      expect(secondAt(time)).toEqual({ action: 'SKIP', reason: 'not-check-time' });
+    }
+  });
+
+  it('needs the rider’s first trade to be open, and only that one', () => {
+    for (const openTrades of [
+      [],
+      [{ setup: 'bot', side: 'CE' } as const],
+      [firstCall, firstCall],
+    ]) {
+      expect(secondAt('12:00', { openTrades })).toEqual({
+        action: 'SKIP',
+        reason: 'first-trade-not-open',
+      });
+    }
+  });
+
+  it('buys one second trade a day', () => {
+    expect(secondAt('12:00', { riderTradesToday: 2 })).toEqual({
+      action: 'SKIP',
+      reason: 'rider-trade-done',
+    });
+  });
+
+  it('never buys a put beside a call, and follows the same signal rule as the first', () => {
+    const put = { openTrades: [{ setup: 'vwap-rider', side: 'PE' } as const] };
+    expect(secondAt('12:00', put)).toEqual({ action: 'SKIP', reason: 'other-side' });
+    expect(secondAt('12:00', { readings: [reading({ score: -1 })] })).toEqual({
+      action: 'SKIP',
+      reason: 'signals-against',
+    });
+  });
+
+  it('is off with secondTrade null, and when the rider is off', () => {
+    const noSecond = { ...on, rider: { ...on.rider, secondTrade: null } };
+    expect(secondAt('12:00', {}, noSecond)).toEqual({ action: 'SKIP', reason: 'rider-off' });
+    expect(secondAt('12:00', {}, DEFAULT_STRATEGY)).toEqual({
+      action: 'SKIP',
+      reason: 'rider-off',
+    });
+  });
+
+  it('looks for its own option price and check time, and leaves the first trade’s settings alone', () => {
+    const { rider } = secondTradeParams(on);
+    expect([rider.checkMinute, rider.targetPremium]).toEqual([12 * 60, 200]);
+    expect([on.rider.checkMinute, on.rider.targetPremium]).toEqual([10 * 60, 300]);
+    expect(rider.stopLossPct).toBe(on.rider.stopLossPct);
+  });
+
+  it('counts the extra average-price checks from the buy', () => {
+    expect(riderExtraChecks(ist(DAY, '10:00'), on)).toEqual([615, 620, 625]);
+    expect(riderExtraChecks(ist(DAY, '12:00'), on)).toEqual([735, 740, 745]);
+    // A cycle that ran late still counts from its 5-minute slot.
+    expect(riderExtraChecks(ist(DAY, '12:03'), on)).toEqual([735, 740, 745]);
   });
 });
 

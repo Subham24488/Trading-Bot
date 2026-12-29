@@ -112,6 +112,24 @@ function skipRow(time: string, blockedBy: string[], spot: number): ReviewRow {
 }
 
 describe('buildTrades', () => {
+  it('keeps two open trades in the same option apart by their trade ids', () => {
+    const first = { tuuid: '6f1c2a4e-0b7d-4c1e-9a52-3d8e7f6a1b20', buyPrice: 100 };
+    const second = { tuuid: '7a2d3b5f-1c8e-4d2f-8b63-4e9f8a7b2c31', buyPrice: 140 };
+    const trades = buildTrades([
+      row('10:00', 'BUY', { ...first, marketSnapshot: snapshot() }),
+      row('12:00', 'HOLD', { ...first, currentPrice: 140, marketSnapshot: snapshot() }),
+      row('12:00', 'BUY', { ...second, marketSnapshot: snapshot() }),
+      row('12:30', 'HOLD', { ...first, currentPrice: 150, marketSnapshot: snapshot() }),
+      row('12:30', 'HOLD', { ...second, currentPrice: 150, marketSnapshot: snapshot() }),
+      row('13:00', 'EXIT', { ...second, sellPrice: 126, marketSnapshot: snapshot() }),
+      row('15:10', 'EXIT', { ...first, sellPrice: 160, marketSnapshot: snapshot() }),
+    ]);
+    expect(trades.map(({ tuuid, pnlPct }) => [tuuid, pnlPct])).toEqual([
+      [first.tuuid, 60],
+      [second.tuuid, -10],
+    ]);
+  });
+
   it('reports legacy, rules-based and unclosed trades with plain notes', () => {
     const legacyBuy = row('09:45', 'BUY', {
       symbol: 'NIFTY26OCT24900PE',

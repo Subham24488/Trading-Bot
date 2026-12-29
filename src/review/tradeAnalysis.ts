@@ -317,24 +317,29 @@ function analyzeTrade(
   };
 }
 
-/** Pairs BUY → HOLD… → EXIT per symbol; unmatched BUYs are reported as unclosed. */
+/**
+ * Pairs BUY → HOLD… → EXIT by trade id, as the rider can hold the same option in two trades; rows
+ * from before the id existed are paired by symbol. Unmatched BUYs are reported as unclosed.
+ */
 export function buildTrades(rows: readonly ReviewRow[]): AnalyzedTrade[] {
-  const open = new Map<string, { buy: ReviewRow; holds: ReviewRow[] }>();
+  let open: Array<{ buy: ReviewRow; holds: ReviewRow[] }> = [];
+  const ownTrade = (row: ReviewRow) =>
+    open.find(({ buy }) =>
+      buy.tuuid && row.tuuid ? buy.tuuid === row.tuuid : buy.symbol === row.symbol,
+    );
   const built: Array<Omit<AnalyzedTrade, 'afterLossSameDay' | 'notes'>> = [];
   for (const row of rows) {
+    const trade = ownTrade(row);
     if (row.action === 'BUY') {
-      open.set(row.symbol, { buy: row, holds: [] });
+      open = [...open.filter((item) => item !== trade), { buy: row, holds: [] }];
     } else if (row.action === 'HOLD') {
-      open.get(row.symbol)?.holds.push(row);
-    } else if (row.action === 'EXIT') {
-      const trade = open.get(row.symbol);
-      if (trade) {
-        built.push(analyzeTrade(rows, trade.buy, trade.holds, row));
-        open.delete(row.symbol);
-      }
+      trade?.holds.push(row);
+    } else if (row.action === 'EXIT' && trade) {
+      built.push(analyzeTrade(rows, trade.buy, trade.holds, row));
+      open = open.filter((item) => item !== trade);
     }
   }
-  for (const trade of open.values()) {
+  for (const trade of open) {
     built.push(analyzeTrade(rows, trade.buy, trade.holds, null));
   }
   built.sort((left, right) => left.entryAt.getTime() - right.entryAt.getTime());

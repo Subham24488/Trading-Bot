@@ -19,7 +19,12 @@ import {
 import { pctChange, type CandlePatternName, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
-import { inRiderMinHold, riderHoldEndsAt, type RiderStrongDayReason } from './vwapRider.js';
+import {
+  inRiderMinHold,
+  riderExtraChecks,
+  riderHoldEndsAt,
+  type RiderStrongDayReason,
+} from './vwapRider.js';
 import type { Zone, ZoneDecision } from './zoneReversal.js';
 
 /** Plain-English rationale stored in the `rationale` column; technical detail lives in the snapshot. */
@@ -457,16 +462,16 @@ export function describeZoneSkip(decision: ZoneDecision, index: string): string 
 }
 
 /**
- * When the rider's average-price exit is checked, in words: "on the hour and half-hour (also at
- * 10:15 AM, 10:20 AM and 10:25 AM)".
+ * When the average-price exit of a rider trade is checked, in words: "on the hour and half-hour
+ * (also at 10:15 AM, 10:20 AM and 10:25 AM)".
  */
-function riderMarksText(params: StrategyParams): string {
+function riderMarksText(boughtAt: Date, params: StrategyParams): string {
   const marks = [...params.rider.exitCheckMinutes].sort((left, right) => left - right);
   const usual =
     marks.length === 2 && marks[0] === 0 && marks[1] === 30
       ? 'on the hour and half-hour'
       : `at ${marks.map((minute) => `:${String(minute).padStart(2, '0')}`).join(' and ')} past each hour`;
-  const extra = params.rider.extraExitChecks.map((minute) => formatClockTime(minute));
+  const extra = riderExtraChecks(boughtAt, params).map((minute) => formatClockTime(minute));
   if (extra.length === 0) {
     return usual;
   }
@@ -588,6 +593,8 @@ export function describeRiderBuy(input: {
   wallTarget?: number | null;
   /** % of NIFTY's biggest stocks that had moved the trade's way; null when not checked. */
   bigStocksPct?: number | null;
+  /** When the rider's first trade, still open, was bought; only for its second trade. */
+  firstTradeAt?: Date;
 }): string {
   const { candidate, fillPrice, params } = input;
   const above = candidate.side === 'CE';
@@ -634,10 +641,13 @@ export function describeRiderBuy(input: {
       : `${bigStocksText(candidate.side, bigStocksPct, params.rider.bigStocks.sinceMinute)}. `;
   const vwapPlan = strong
     ? ''
-    : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, `;
+    : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(input.now, params)}, `;
+  const besideText = input.firstTradeAt
+    ? `, beside the open ${formatIstTime(input.firstTradeAt)} trade,`
+    : '';
   return finish(
     `Bought ${lots} lot${lots === 1 ? '' : 's'} (${candidate.lotSize * lots} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
-      `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
+      `at ${formatIstTime(input.now)}${besideText} to ride the day's move: ${candidate.index} futures were ` +
       `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
       stocksText +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
@@ -700,7 +710,7 @@ export function describeRiderHold(input: {
   const vwapText = strong
     ? `on this strong day it is not sold on the day's average price checks, and it sells by ${squareOff} at the latest`
     : `it also sells if futures close ${above ? 'below' : 'above'} the day's average price ` +
-      `${riderMarksText(params)}, and by ${squareOff} at the latest`;
+      `${riderMarksText(position.enteredAt, params)}, and by ${squareOff} at the latest`;
   const exits =
     `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}` +
     `${stopText === '' ? '' : ` (${stopText})`}; ${vwapText}${wallText === null ? '' : `; ${wallText}`}`;
@@ -908,7 +918,7 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
     `moved up${position.wallStop === undefined ? '' : ` to ${formatInr(position.wallStop)}`}; the option then slipped back to it`,
   'vwap-cross': (p, position) =>
     `futures closed ${position.side === 'CE' ? 'below' : 'above'} the day's average traded price ` +
-    `at one of the checks ${riderMarksText(p)}, so the day's move this trade was riding had turned`,
+    `at one of the checks ${riderMarksText(position.enteredAt, p)}, so the day's move this trade was riding had turned`,
 };
 
 /** Planned loss on the units bought at the premium stop, charges included; null without a planned stop. */

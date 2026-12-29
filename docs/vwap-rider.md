@@ -7,8 +7,23 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 ## Rules
 
 - **When:** the 10:00 IST cycle (one that runs up to 4 minutes late still counts), only while no
-  trade is open, at most one rider trade a day. It gets the first look; when it does not buy, the
-  bot's own entry check runs as usual.
+  trade is open, one trade a day. It gets the first look; when it does not buy, the bot's own entry
+  check runs as usual. A second trade can follow at 12:00, see below.
+- **Second trade at 12:00** (2026-12-29, `rider.secondTrade`): bought only while the 10:00 trade is
+  still open, and only in its direction (a call beside a call, a put beside a put).
+  - **Order:** at the 12:00 cycle (up to 4 minutes late still counts) the 10:00 trade is reviewed
+    first. If that review sells it, or its stop-loss has just triggered, there is no second trade.
+  - **Buy:** the same rules as at 10:00 (side of VWAP, signals not against, big stocks from 9:30 to
+    12:00), but the option nearest ₹200 (`rider.secondTrade.targetPremium`), so a full stop-loss
+    costs about ₹2,400 instead of ₹3,500. 1 lot; with both open, 2 lots are held.
+  - **Exits:** its own 18% stop-loss, minimum hold, profit lock, option-wall stop-loss,
+    average-price checks and 15:10. Selling one trade does not touch the other.
+  - **The bot:** buys nothing until both are sold.
+  - **Records:** each trade has its own trade id (`tuuid`) on its BUY, HOLD and EXIT rows, so both
+    are found again after a restart, even if they hold the same option. When the second trade is not
+    bought, only the log says why (`VWAP rider: no second trade.`).
+  - **Off:** `secondTrade: null`.
+  - **Results:** see [Second trade: results](#second-trade-results).
 - **Side:** calls when the NIFTY future is above today's VWAP, puts when below; no trade when it
   sits exactly on VWAP or the data is missing.
 - **Signals against:** no rider trade when the 8 market signals point against that side (a
@@ -17,8 +32,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Big stocks** (2026-12-29): no rider trade when less than 20% of the ten biggest NIFTY stocks,
   counted by index weight, has moved the trade's way since 9:30: up for a call, down for a put
   (`rider.bigStocks`). The bot's own entry check runs instead.
-  - **Prices:** the last ones before 9:30 and before 10:00, from Kite's 1-minute candles. They are
-    read only when the rider is about to buy, which takes 3 to 6 seconds.
+  - **Prices:** the last ones before 9:30 and before 10:00 (12:00 for the second trade), from Kite's
+    1-minute candles. They are read only when the rider is about to buy, which takes 3 to 6 seconds.
   - **Missing data:** with fewer than 8 of the ten readable, the rider trades without this rule and
     the log says so.
   - **Records:** the BUY stores the share that moved its way (`entry.bigStocksPct`). When the rule
@@ -84,13 +99,16 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   `rider.lockKeepFraction`; `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on):
   +₹82,348 with the lock against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks
   from ₹30 cost ₹18,000–33,000 by selling the all-day runs early.
-- **Extra average-price checks** (2026-12-29): the same VWAP check also runs at 10:15, 10:20 and
-  10:25 (`rider.extraExitChecks`), so a turn soon after the 10:00 buy is sold before 10:30. Never on
-  a strong day. For this check the 15-minute hold is counted in clock minutes, so a 10:15 review that
-  starts a few milliseconds early still counts; the stops keep the exact time.
+- **Extra average-price checks** (2026-12-29): the same VWAP check also runs 15, 20 and 25 minutes
+  after the buy (`rider.extraExitChecks`): at 10:15, 10:20 and 10:25 for the 10:00 trade, and at
+  12:15, 12:20 and 12:25 for the second. A turn soon after the buy is then sold before the next
+  half-hour mark. Never on a strong day. For this check the 15-minute hold is counted in clock
+  minutes, so a 10:15 review that starts a few milliseconds early still counts; the stops keep the
+  exact time.
   `extraExitChecks: []` turns them off. See [Extra checks: results](#extra-average-price-checks-results).
-- **Beside the bot:** one open trade at a time, as always. Rider trades do not count toward the
-  bot's trade or loss limits or its day net. The bot's 10-minute cooldown never blocks the
+- **Beside the bot:** the bot and the rider never hold trades at the same time; only the rider's own
+  second trade is bought beside an open one. Rider trades do not count toward the bot's trade or
+  loss limits or its day net. The bot's 10-minute cooldown never blocks the
   rider's 10:00 buy (live on 23 Dec: a bot trade was stopped out at 9:52 and the rider still
   bought at 10:00); a rider sale does start the bot's cooldown.
 - **Records:** `setup: 'vwap-rider'` on the BUY and position snapshots, so a restart keeps the
@@ -146,6 +164,35 @@ History/dec-analysis/RIDER-STOP-AT-OPTION-WALL-DEC-2026-12-29.md.
 
 The sale at the wall sold big runs early when the wall moved nearer to the price
 (History/dec-analysis/RIDER-WALL-MOVING-2026-12-21.md).
+
+## Second trade: results
+
+Real option prices, 1 lot per trade, after charges, 70 sessions, 16 Sep – 29 Dec (2026-12-29; 8–11
+Dec with monthly options).
+
+|                                     | Rider + bot               | Max drawdown | Rider alone              |
+| ----------------------------------- | ------------------------- | ------------ | ------------------------ |
+| Only the 10:00 trade                | +₹148,551 (78 of 143 won) | −₹3,741      | +₹138,676 (41 of 54 won) |
+| **Second trade nearest ₹200 (now)** | +₹198,524 (94 of 164 won) | −₹3,741      | +₹189,277 (59 of 80 won) |
+| Second trade nearest ₹300           | +₹206,766 (94 of 164 won) | −₹4,634      | +₹197,759 (59 of 80 won) |
+
+With the bot on there were 21 second trades: 16 won, +₹49,973 together, and no bot trade was
+delayed. The five losses came to ₹8,417. December with the rider's weekly options (8–11 Dec partly
+estimated), rider alone: +₹46,487 (16 of 22 won) against +₹36,203 (12 of 17 won).
+
+Expect less than this:
+
+- The best five trades made ₹33,548 of the ₹49,973, 6 Nov alone ₹12,874.
+- The rule was picked after comparing more than 30.
+- In September and October the recorded options rarely go down to ₹200; those trades cost up to ₹299.
+- On calculated option prices for 12 older years (2015 – 15 Sep 2026), noon trades bought while the
+  10:00 trade was open made ₹347 each, other noon trades ₹161. That gap is within chance.
+- If both trades stop out on one day it costs about ₹6,100. That did not happen in the 70 sessions:
+  on all 21 days the 10:00 trade ended in profit.
+
+Only in the direction of the 10:00 trade: the other direction came up 3 times and lost each time
+(−₹8,381 nearest ₹300). Reports: History/dec-analysis/RIDER-NOON-TRADE-NEAR-200-DEC-2026-12-29.md and
+RIDER-TWO-TRADES-10-AND-12-CURRENT-RULES-2026-12-29.md.
 
 ## Extra average-price checks: results
 

@@ -416,7 +416,11 @@ const llmDecisionLoopStatusSchema = {
     watchlistFile: { type: ['string', 'null'] },
     book: { type: 'string', enum: ['equity', 'options'] },
     instruments: { type: 'array', items: decisionInstrumentSchema },
-    tuuid: { type: ['string', 'null'], description: 'Trade id of the open trade; null when flat.' },
+    tuuid: {
+      type: ['string', 'null'],
+      description:
+        'Trade id of the open trade (the first one while the rider holds two); null when flat.',
+    },
   },
 };
 

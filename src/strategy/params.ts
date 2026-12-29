@@ -93,7 +93,7 @@ export type TrendDayParams = {
 export type RiderParams = {
   /** Off by default; paper trading turns it on first. */
   enabled: boolean;
-  /** The one minute (IST) the rider may buy. */
+  /** The one minute (IST) the rider may buy its first trade; see `secondTrade` for the other. */
   checkMinute: number;
   /** The strike whose ask is nearest this (₹) is bought. */
   targetPremium: number;
@@ -153,13 +153,22 @@ export type RiderParams = {
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /**
-   * Extra VWAP exit checks at these minutes of the day (IST), beside `exitCheckMinutes`. A turn
-   * soon after the 10:00 buy is then sold before 10:30. Not on a strong day. Empty turns them off.
+   * Extra VWAP exit checks this many minutes after the buy, beside `exitCheckMinutes`: 10:15, 10:20
+   * and 10:25 for a 10:00 buy. A turn soon after the buy is then sold before the next half-hour
+   * mark. Not on a strong day. Empty turns them off.
    */
   extraExitChecks: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
   squareOffMinute: number;
+  /** Rider trades a day at `checkMinute`; `secondTrade` is not counted in it. */
   maxTradesPerDay: number;
+  /**
+   * One more rider trade at this `checkMinute` (IST), bought only while the first one is still open
+   * and only on its side (a call beside a call). It buys the option nearest its own `targetPremium`
+   * (₹) and otherwise follows the same rules, with its own stop-loss, profit lock and option wall.
+   * The bot's own entries wait until both are sold. null turns it off.
+   */
+  secondTrade: { checkMinute: number; targetPremium: number } | null;
 };
 
 /**
@@ -533,10 +542,15 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // 69-session replay (2026-12-29, rider + bot): +₹107,768 against +₹105,780 without, drawdown
     // −₹6,651 against −₹8,692; 7 rider trades sold earlier, all losers either way. Checks every 5
     // minutes all day made +₹106,460, and over 12 years of calculated prices they added nothing.
-    extraExitChecks: [10 * 60 + 15, 10 * 60 + 20, 10 * 60 + 25],
+    extraExitChecks: [15, 20, 25],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,
     maxTradesPerDay: 1,
+    // 70-session replay (2026-12-29, 16 Sep – 29 Dec), rider + bot: +₹198,524 against +₹148,551
+    // without it, drawdown −₹3,741 both times; 21 second trades, 16 won. Nearest ₹300 made
+    // +₹206,766 with drawdown −₹4,634, but a full stop-loss there costs about ₹3,500 instead of
+    // ₹2,400. Picked after comparing more than 30 rules, so expect less.
+    secondTrade: { checkMinute: 12 * 60, targetPremium: 200 },
   },
 };
 

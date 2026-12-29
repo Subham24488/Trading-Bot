@@ -391,12 +391,17 @@ export class LiveMarketFeed {
     }
   }
 
-  /** One quote call for the open option plus the index spots (used every 15 seconds). */
-  public async quotePosition(
-    symbol: string,
-  ): Promise<{ quote: MarketQuote | null; spots: Partial<Record<IndexOptionName, number>> }> {
+  /** One quote call for the open options plus the index spots (used every 15 seconds). */
+  public async quotePositions(symbols: readonly string[]): Promise<{
+    quotes: Record<string, MarketQuote>;
+    spots: Partial<Record<IndexOptionName, number>>;
+  }> {
     const underlyings = loadIndexUnderlyings();
-    const quotes = await this.kite.getQuotes([`NFO:${symbol}`, ...underlyings.map(spotKey)]);
+    const held = [...new Set(symbols)];
+    const quotes = await this.kite.getQuotes([
+      ...held.map((symbol) => `NFO:${symbol}`),
+      ...underlyings.map(spotKey),
+    ]);
     const spots: Partial<Record<IndexOptionName, number>> = {};
     for (const row of underlyings) {
       const last = readQuote(quotes, spotKey(row))?.lastPrice;
@@ -404,7 +409,15 @@ export class LiveMarketFeed {
         spots[row.tradingsymbol as IndexOptionName] = last;
       }
     }
-    return { quote: readQuote(quotes, `NFO:${symbol}`) ?? null, spots };
+    return {
+      quotes: Object.fromEntries(
+        held.flatMap((symbol) => {
+          const quote = readQuote(quotes, `NFO:${symbol}`);
+          return quote ? [[symbol, quote]] : [];
+        }),
+      ),
+      spots,
+    };
   }
 
   private toChainQuote(contract: NfoOptionContract, quote: MarketQuote | undefined): ChainQuote {
