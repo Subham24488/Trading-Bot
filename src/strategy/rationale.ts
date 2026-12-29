@@ -41,7 +41,7 @@ export function formatInr(value: number): string {
   return `₹${rupees.format(value)}`;
 }
 
-function formatSignedInr(value: number): string {
+export function formatSignedInr(value: number): string {
   return `${value < 0 ? '−' : '+'}${formatInr(Math.abs(value))}`;
 }
 
@@ -49,7 +49,7 @@ function formatPct(value: number): string {
   return `${value < 0 ? '−' : '+'}${Math.abs(value).toFixed(1)}%`;
 }
 
-function formatExpiry(ymd: string): string {
+export function formatExpiry(ymd: string): string {
   const [, month, day] = ymd.split('-').map(Number);
   return `${day} ${MONTHS[(month ?? 1) - 1]}`;
 }

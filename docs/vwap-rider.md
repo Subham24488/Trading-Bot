@@ -21,7 +21,7 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   - **The bot:** buys nothing until both are sold.
   - **Records:** each trade has its own trade id (`tuuid`) on its BUY, HOLD and EXIT rows, so both
     are found again after a restart, even if they hold the same option. When the second trade is not
-    bought, only the log says why (`VWAP rider: no second trade.`).
+    bought, only the full log (`LOG_LEVEL=debug`) says why (`VWAP rider: no second trade.`).
   - **Off:** `secondTrade: null`.
   - **Results:** see [Second trade: results](#second-trade-results).
 - **Side:** calls when the NIFTY future is above today's VWAP, puts when below; no trade when it
@@ -37,7 +37,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   - **Missing data:** with fewer than 8 of the ten readable, the rider trades without this rule and
     the log says so.
   - **Records:** the BUY stores the share that moved its way (`entry.bigStocksPct`). When the rule
-    stops the rider, the log says `big-stocks-against`, and so does the 10:00 SKIP in plain words.
+    stops the rider, the full log (`LOG_LEVEL=debug`) says `big-stocks-against`, and the 10:00 SKIP
+    says it in plain words.
   - **Weights:** NSE's of 30 Nov 2026. Update `rider.bigStocks.weights` when the ten change.
   - **Off:** `bigStocks: null`.
   - **Results:** see [Big-stocks rule: results](#big-stocks-rule-results).
@@ -122,7 +123,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 | `RIDER_ENABLED=true`, `TRADING_MODE=paper` | On.                                                       |
 | `RIDER_ENABLED=true`, `TRADING_MODE=live`  | Stays off (a warning is logged) unless `RIDER_LIVE=true`. |
 
-Restart the server after changing `.env`; the start-up log says `VWAP rider is on.` when it runs.
+Restart the server after changing `.env`. With `LOG_LEVEL=debug` the start-up log says `VWAP rider is
+on.` when it runs.
 Replays (`POST /api/v1/llm/simulate/decisions/start`) follow the same switches.
 
 ## Evidence so far (2026-11-30)

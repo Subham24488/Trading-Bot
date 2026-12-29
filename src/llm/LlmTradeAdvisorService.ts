@@ -85,6 +85,7 @@ import type { UniverseBook } from '../universe/types.js';
 import type { MarketQuote } from '../broker/KiteBroker.js';
 import { LiveMarketFeed, type MarketView } from '../services/LiveMarketFeed.js';
 import type { SirenPlayer } from '../services/siren.js';
+import { optionName, type TerminalDecision } from '../services/terminalLog.js';
 import {
   formatIstWallClock,
   istClock,
@@ -217,6 +218,9 @@ type OpenTrade = OpenPosition & {
   /** When the stop-loss order triggered without filling; null while it rests or once sold. */
   stopTriggeredAt: Date | null;
 };
+
+/** What `logDecision` needs of a trade: its price at the decision, and its profit or loss (₹). */
+type LoggedTrade = { position: OpenTrade; price: number | null; profitInr: number | null };
 
 const EMPTY_BACKDROP: DecisionSnapshot['market'] = {
   vixPct: null,
@@ -1558,11 +1562,14 @@ export class LlmTradeAdvisorService {
     );
   }
 
-  /** One terminal line per stored decision; a simulation's lines carry its run id. */
+  /**
+   * One log line per stored decision; a simulation's lines carry its run id. The terminal shows only
+   * the `terminal` part (terminalLog.ts).
+   */
   private logDecision(
-    action: 'BUY' | 'HOLD' | 'EXIT' | 'SKIP',
+    action: TerminalDecision['action'],
     now: Date,
-    details: Record<string, unknown>,
+    { trade, ...details }: Record<string, unknown> & { trade?: LoggedTrade },
   ): void {
     this.logger.info(
       {
@@ -1570,9 +1577,36 @@ export class LlmTradeAdvisorService {
         at: formatIstWallClock(now),
         ...(this.simulationId ? { simulationId: this.simulationId } : {}),
         ...details,
+        terminal: this.terminalDecision(action, now, trade),
       },
       `Stored rules-based ${action} without executing.`,
     );
+  }
+
+  private terminalDecision(
+    action: TerminalDecision['action'],
+    now: Date,
+    trade: LoggedTrade | undefined,
+  ): TerminalDecision {
+    const replay = this.simulationId !== undefined;
+    if (!trade) {
+      const none = { option: null, price: null, stopLoss: null, updatedStopLoss: null };
+      return { action, ...none, profitInr: null, replay };
+    }
+    const { position, price, profitInr } = trade;
+    // The stop-loss of the buy, before a profit lock or the option wall moved it up.
+    const atBuy = { ...position, peakPrice: position.entryPrice, wallStop: 0 };
+    const stopLoss = stopTriggerPrice(atBuy, this.params);
+    const stopNow = stopTriggerPrice(position, this.params, now);
+    return {
+      action,
+      option: optionName(position),
+      price,
+      stopLoss,
+      updatedStopLoss: stopNow > stopLoss ? stopNow : null,
+      profitInr,
+      replay,
+    };
   }
 
   /** Keeps the in-memory day rows in step with a stored BUY or EXIT. */
@@ -1686,6 +1720,7 @@ export class LlmTradeAdvisorService {
     });
     this.applyDecisionState('HOLD');
     this.logDecision('HOLD', now, {
+      trade: { position, price, profitInr: netPnlInr },
       symbol: position.symbol,
       tuuid: position.tuuid,
       price,
@@ -2255,6 +2290,7 @@ export class LlmTradeAdvisorService {
     // In the background: trading never waits for the sound.
     void this.siren?.play('BUY');
     this.logDecision('BUY', input.now, {
+      trade: { position, price: fillPrice, profitInr: null },
       symbol: candidate.symbol,
       tuuid: position.tuuid,
       fillPrice,
@@ -2464,6 +2500,7 @@ export class LlmTradeAdvisorService {
     this.applyDecisionState('EXIT');
     void this.siren?.play('EXIT');
     this.logDecision('EXIT', input.now, {
+      trade: { position, price: exitPrice, profitInr: netPnlInr },
       symbol: position.symbol,
       tuuid: position.tuuid,
       reason: input.reason,

@@ -66,6 +66,7 @@ const { parseRssItems } = await import('../src/news/NewsService.js');
 const { blackScholesPrice } = await import('../src/options/greeksIv.js');
 const { fiveMinuteBars, ist, uptrendFuturesBars } = await import('./marketFixtures.js');
 const { DEFAULT_STRATEGY } = await import('../src/strategy/params.js');
+const { formatSignedInr } = await import('../src/strategy/rationale.js');
 const { findKiteInstrument } = await import('../src/instruments/kiteInstruments.js');
 const { LiveMarketFeed } = await import('../src/services/LiveMarketFeed.js');
 
@@ -2844,6 +2845,49 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       await advisor.runDecisionCycle();
       expect(rows()[1]).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
       expect(rows()[1]?.marketSnapshot.position?.wallStop).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs for the terminal: the option, price, stop-loss, raised stop-loss and profit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, logger, buy, entry, at } = await riderBuy();
+      // The last decision; other info lines have nothing for the terminal.
+      const terminal = () =>
+        logger.info.mock.calls.flatMap(([details]) => details?.terminal ?? []).at(-1);
+      const stopLoss = buy?.marketSnapshot.position?.premiumStop as number;
+      const option = 'NIFTY 27 OCT 24800 CE';
+      const none = { updatedStopLoss: null, profitInr: null, replay: false };
+      expect(terminal()).toEqual({ action: 'BUY', option, price: entry, stopLoss, ...none });
+
+      at(entry + 60);
+      vi.setSystemTime(ist('2026-10-21', '10:20'));
+      await advisor.runDecisionCycle();
+      const held = rows()[1];
+      const raised = held?.marketSnapshot.position?.profitLockPrice as number;
+      expect(raised).toBeGreaterThan(entry);
+      expect(terminal()).toMatchObject({ action: 'HOLD', option, stopLoss, updatedStopLoss: raised });
+      expect(terminal().price).toBeCloseTo(entry + 60, 0);
+      expect(terminal().profitInr).toBe(held?.marketSnapshot.position?.netPnlInr);
+
+      vi.setSystemTime(ist('2026-10-21', '15:10'));
+      await advisor.runDecisionCycle();
+      const sold = rows()[2];
+      expect(terminal()).toMatchObject({
+        action: 'EXIT',
+        option,
+        stopLoss,
+        updatedStopLoss: raised,
+      });
+      expect(terminal().price).toBeCloseTo(Number(sold?.sellPrice), 2);
+      // The same profit as in the stored text: at the sell price, after charges.
+      expect(sold?.rationale).toContain(`about ${formatSignedInr(terminal().profitInr)}`);
+
+      vi.setSystemTime(ist('2026-10-21', '15:14'));
+      await advisor.runDecisionCycle();
+      expect(terminal()).toMatchObject({ action: 'SKIP', option: null, stopLoss: null });
     } finally {
       vi.useRealTimers();
     }

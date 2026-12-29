@@ -15,6 +15,7 @@ import { AuditService } from './services/AuditService.js';
 import { MarketDataSessionService } from './services/MarketDataSessionService.js';
 import { SessionControl } from './services/SessionControl.js';
 import { SirenPlayer, SIREN_PLAYS } from './services/siren.js';
+import { terminalStream } from './services/terminalLog.js';
 import { TradingControl } from './services/TradingControl.js';
 import { TradingService } from './services/TradingService.js';
 import { GroqClient } from './llm/groqClient.js';
@@ -32,7 +33,11 @@ import { DecisionRunLock } from './llm/decisionRunLock.js';
 import { SimulationService } from './simulation/SimulationService.js';
 import { reviewTradingSessions } from './review/sessionReview.js';
 
-const application = Fastify({ logger: { level: config.logLevel } });
+/** `debug` and `trace` print every log line in full; otherwise the terminal gets the short view. */
+const showAllLogs = config.logLevel === 'debug' || config.logLevel === 'trace';
+const application = Fastify({
+  logger: { level: config.logLevel, ...(showAllLogs ? {} : { stream: terminalStream() }) },
+});
 application.addContentTypeParser(
   'application/json',
   { parseAs: 'string' },
@@ -678,7 +683,8 @@ async function main(): Promise<void> {
   application.log.info({ provider: config.llmProvider }, 'LLM connected and ready.');
 
   await application.listen({ host: '0.0.0.0', port: config.port });
-  application.log.info({ docs: `http://localhost:${config.port}/docs` }, 'Swagger UI available.');
+  const docs = `http://localhost:${config.port}/docs`;
+  application.log.info({ docs, terminal: `Server ready: ${docs}` }, 'Swagger UI available.');
 }
 
 main().catch((error: unknown) => {
