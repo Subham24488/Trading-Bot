@@ -97,7 +97,10 @@ export type RiderParams = {
   checkMinute: number;
   /** The strike whose ask is nearest this (₹) is bought. */
   targetPremium: number;
-  /** Stop on the option price, % below the buy price; only the profit lock below raises it. */
+  /**
+   * Stop on the option price, % below the buy price, from the moment of the buy; only the profit
+   * lock below raises it.
+   */
   stopLossPct: number;
   /**
    * ₹ per unit: once the option has been this far above the buy price, the stop-loss order rises
@@ -114,13 +117,10 @@ export type RiderParams = {
    */
   wallExit: { nearPct: number } | null;
   /**
-   * Minutes after the buy when only the emergency stop below and the option wall above can sell a
-   * rider trade: no `stopLossPct` stop, profit lock or VWAP exit, so a sharp early swing does not
-   * shake it out. 0 turns the hold off.
+   * Minutes after the buy when only the `stopLossPct` stop and the option wall above can sell a
+   * rider trade: the profit lock and the VWAP exit wait. 0 turns the hold off.
    */
   minHoldMinutes: number;
-  /** The emergency stop during the minimum hold, % below the buy price. */
-  emergencyStopPct: number;
   /**
    * Strong day: India VIX up this % or more since yesterday's close at the rider's check, with
    * the 8 market signals not pointing against the side. A strong-day rider trade is not sold on
@@ -463,7 +463,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // −₹5,507. A strict "₹300 or more" lost ₹14,126: on 3 winning days no ₹300+ option passed
     // the checks. Earlier: ₹250 beat ₹200, ₹150 lost.
     targetPremium: 300,
-    stopLossPct: 20,
+    // 70-session replay (2026-12-29, 16 Sep – 29 Dec): 18% from the buy made +₹108,052 with the bot
+    // against +₹107,167 for 20% with a −45% stop in the first 15 minutes; rider alone +₹99,365
+    // against +₹97,313. No winner had dipped more than 16.8%. On calculated option prices for
+    // 2015–2026 it made ₹36,305 less, ₹27,063 of that from dropping the −45% stop (within chance).
+    stopLossPct: 18,
     // 50-session replay (2026-12-01, rider on): +₹82,348 against +₹80,995 with no lock, 29 green
     // and 16 red days against 25 and 20. Locks from +₹30 sold the all-day runs early (−₹18,000 to
     // −₹33,000).
@@ -475,10 +479,9 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // +₹16,212). With the wall fixed at the buy: +₹115,326, rider alone +₹99,039.
     wallExit: { nearPct: 0.15 },
     // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
-    // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. A 5-minute
-    // hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired (a −35% one did).
+    // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. The hold
+    // then had only a −45% stop; since 2026-12-29 the 18% stop works in it too and would sell there.
     minHoldMinutes: 15,
-    emergencyStopPct: 45,
     // 56-session replay (2026-12-07, rider on): +₹104,848 against +₹89,757, drawdown −₹3,704
     // against −₹5,203; 14 of 15 strong-day trades won. Each part alone: strong days +₹9,598,
     // the skip +₹5,493. On 60 days, VIX up 2%+ by 9:50 came before a trend day 11 times in 20.

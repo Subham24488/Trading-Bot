@@ -1861,7 +1861,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
-  it('buys a call at 10:00 with the future above VWAP: the ask nearest ₹300, a fixed 20% stop', async () => {
+  it('buys a call at 10:00 with the future above VWAP: the ask nearest ₹300, a fixed 18% stop', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { buy, entry, completeJson } = await riderBuy();
@@ -1879,7 +1879,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       const gaps = snapshot.entry!.candidates.map((item) => Math.abs(item.ask - target));
       expect(Math.abs(entry - target)).toBe(Math.min(...gaps));
       expect(buy?.rationale).toContain('the option priced nearest ₹300.00');
-      // No chart plan or ₹ profit lock: a fixed stop 20% under the buy, on the tick.
+      // No chart plan or ₹ profit lock: a fixed stop 18% under the buy, on the tick.
       expect(snapshot.entry?.plan).toBeUndefined();
       expect(snapshot.position).toMatchObject({
         setup: 'vwap-rider',
@@ -1887,7 +1887,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         profitLockPrice: null,
       });
       expect(snapshot.position?.premiumStop).toBeCloseTo(
-        Math.floor((entry * 0.8) / 0.05 + 1e-9) * 0.05,
+        Math.floor((entry * 0.82) / 0.05 + 1e-9) * 0.05,
         2,
       );
       expect(buy?.rationale).toContain("to ride the day's move");
@@ -1895,7 +1895,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         'Once it is ₹50 above the buy price, the stop-loss order moves up to keep 60% of its best gain',
       );
       expect(buy?.rationale).toContain(
-        'for the first 15 minutes (until 10:15 AM) it is only sold if the price falls to',
+        'For the first 15 minutes (until 10:15 AM) only that stop-loss or the option wall can sell it.',
       );
       expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
       expect(completeJson).not.toHaveBeenCalled();
@@ -1966,7 +1966,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
-  it('sells on its 20% stop as a stop-loss, not a profit lock, after a big gain', async () => {
+  it('sells on its 18% stop as a stop-loss, not a profit lock, after a big gain', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, entry, at } = await riderBuy();
@@ -1976,7 +1976,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       await advisor.runDecisionCycle();
       // Just under the stop, within the stop-loss order's ₹5 limit (a gap further down would wait
       // unfilled to be re-priced, as for the bot's own trades).
-      at(entry * 0.79);
+      at(entry * 0.81);
       vi.setSystemTime(ist('2026-10-21', '10:25'));
       await advisor.runDecisionCycle();
       expect(rows().at(-1)).toMatchObject({
@@ -2018,34 +2018,32 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
-  it('holds a rider trade through a sharp dip in its first 15 minutes', async () => {
+  it('holds a rider trade 15% down in its first 15 minutes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, buy, entry, at } = await riderBuy();
-      // −30%: past the 20% stop, short of the −45% emergency stop.
-      at(entry * 0.7);
+      at(entry * 0.85);
       vi.setSystemTime(ist('2026-10-21', '10:05'));
       await advisor.runDecisionCycle();
       const hold = rows().at(-1);
       expect(hold).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
-      expect(hold?.rationale).toContain('until 10:15 AM only the emergency stop at');
-      // Back up after the hold: still held, the dip inside the hold does not sell it.
+      expect(hold?.rationale).toContain('until 10:15 AM only the stop-loss order at');
       at(entry + 10);
       vi.setSystemTime(ist('2026-10-21', '10:20'));
       await advisor.runDecisionCycle();
       expect(rows().at(-1)?.action).toBe('HOLD');
-      expect(rows().at(-1)?.rationale).not.toContain('emergency stop');
+      expect(rows().at(-1)?.rationale).not.toContain('until 10:15 AM');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('sells at the −45% emergency stop inside the hold, as a stop-loss', async () => {
+  it('sells a rider trade 18% down in its first 15 minutes, as a stop-loss', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const { advisor, entry, at } = await riderBuy();
-      const emergency = Math.floor((entry * 0.55) / 0.05 + 1e-9) * 0.05;
-      at(emergency - 2);
+      const { advisor, buy, at } = await riderBuy();
+      const stop = buy?.marketSnapshot.position?.premiumStop as number;
+      at(stop - 2);
       vi.setSystemTime(ist('2026-10-21', '10:05'));
       await advisor.runDecisionCycle();
       const exit = rows().at(-1);
@@ -2053,8 +2051,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         action: 'EXIT',
         marketSnapshot: { exit: { reason: 'stop-loss' } },
       });
-      expect(exit?.rationale).toContain('the option fell to the emergency stop at');
-      expect(exit?.rationale).toContain('the only stop in the first 15 minutes');
+      expect(exit?.rationale).toContain('the option traded at our planned loss limit of');
     } finally {
       vi.useRealTimers();
     }
@@ -2269,7 +2266,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     try {
       const { advisor, buy, entry, at, setNiftySpot } = await riderBuy();
       expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_250);
-      expect(buy?.rationale).toContain('or at the option wall below, so a sharp early swing');
+      expect(buy?.rationale).toContain('only that stop-loss or the option wall can sell it');
       expect(buy?.rationale?.length).toBeLessThanOrEqual(1_200);
       expect(
         buy?.rationale?.endsWith(
@@ -2573,7 +2570,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         });
       vi.setSystemTime(new Date(ist('2026-10-21', '10:05').getTime() + 20_000));
       const second = await optionsAdvisorScenario({ params: riderOn });
-      // −12%: past the bot's ₹10 stop, inside the rider's 20%.
+      // −12%: past the bot's ₹10 stop, inside the rider's 18%.
       second.setOptionPriceFactor((entry * 0.88 - 0.1) / second.optionPrice(buy?.symbol as string));
       await second.advisor.startDecisionLoop(['NIFTY']);
       second.advisor.stop();

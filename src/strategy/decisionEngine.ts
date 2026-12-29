@@ -7,7 +7,7 @@ import { pctChange, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading, SignalName } from './signals.js';
 import type { ChartRead } from './chart.js';
-import { inRiderMinHold, riderEmergencyStop, riderHoldEndsAt } from './vwapRider.js';
+import { inRiderMinHold, riderHoldEndsAt } from './vwapRider.js';
 
 export const GATE_IDS = [
   'entry-window',
@@ -652,7 +652,7 @@ export function riderLockPrice(
  * price, then ₹5 higher for every further ₹5 gain). It only ever moves up. A VWAP rider trade
  * keeps its wide stop until it is `rider.lockFromInr` up, then keeps a share of its best gain:
  * the bot's ₹5 steps would sell the rallies it is there to ride. Given `now`, a rider trade
- * inside its minimum hold has only its emergency stop.
+ * inside its minimum hold has only its planned stop: the profit lock waits for the hold to end.
  */
 export function stopTriggerPrice(
   position: OpenPosition,
@@ -660,11 +660,11 @@ export function stopTriggerPrice(
   now?: Date,
 ): number {
   if (isRiderTrade(position)) {
-    if (now && inRiderMinHold(position, now, params)) {
-      return riderEmergencyStop(position.entryPrice, params);
-    }
     const fixed =
       position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
+    if (now && inRiderMinHold(position, now, params)) {
+      return fixed;
+    }
     const lock = riderLockPrice(position, params);
     return lock === null ? fixed : Math.max(fixed, lock);
   }
@@ -688,8 +688,9 @@ export function stopTriggerPrice(
  * the last trade and the bid comes off. A price under the limit leaves the order unfilled; once
  * it has waited `stopRepriceSeconds` (`reprice`), it is sold at the bid.
  *
- * A rider trade's minimum hold: until it ends only the emergency stop applies; after it, candles
- * that began before it ended are ignored, so a dip inside the hold cannot sell it later.
+ * A rider trade's minimum hold: until it ends only the planned stop applies. Candles that began
+ * before it ended are held to that stop too, so a profit lock that starts after the hold cannot
+ * sell on a price from inside it.
  */
 export function checkStopOrder(
   input: {
@@ -713,19 +714,20 @@ export function checkStopOrder(
   }
   const trigger = stopTriggerPrice(position, params, now);
   const holdEndsAt = isRiderTrade(position) ? riderHoldEndsAt(position.enteredAt, params) : null;
-  const bars =
-    holdEndsAt === null || inRiderMinHold(position, now, params)
-      ? input.bars
-      : input.bars.filter((bar) => Date.parse(bar.t) >= holdEndsAt.getTime());
-  const crossed = bars.find((bar) => bar.l <= trigger + ROUNDING_SLACK);
+  const stopFor = (bar: IntradayBar): number =>
+    holdEndsAt !== null && Date.parse(bar.t) < holdEndsAt.getTime()
+      ? stopTriggerPrice(position, params, position.enteredAt)
+      : trigger;
+  const crossed = input.bars.find((bar) => bar.l <= stopFor(bar) + ROUNDING_SLACK);
   const quoteCrossed = lastPrice !== null && lastPrice <= trigger + ROUNDING_SLACK;
   if (!crossed && !quoteCrossed) {
     return { action: 'HOLD' };
   }
-  const firstTrade = crossed ? Math.min(crossed.o, trigger - TICK) : lastPrice!;
+  const stop = crossed ? stopFor(crossed) : trigger;
+  const firstTrade = crossed ? Math.min(crossed.o, stop - TICK) : lastPrice!;
   const spread = lastPrice !== null && bid !== null ? Math.max(lastPrice - bid, 0) : 0;
   const price = Math.floor((firstTrade - spread) / TICK + ROUNDING_SLACK) * TICK;
-  if (price >= trigger - params.stopLimitGapInr - ROUNDING_SLACK) {
+  if (price >= stop - params.stopLimitGapInr - ROUNDING_SLACK) {
     return { action: 'SOLD', price: Number(price.toFixed(2)) };
   }
   return input.reprice && bid !== null ? { action: 'SOLD', price: bid } : { action: 'UNFILLED' };

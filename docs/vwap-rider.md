@@ -49,15 +49,15 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
     reason is `option-wall`.
   - **Off:** `wallExit: null`.
   - **Results:** it has cost money so far; see [Option wall sale: results](#option-wall-sale-results).
-- **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only an
-  emergency stop-loss order 45% under the buy price (`rider.emergencyStopPct`), or the option
-  wall above, can sell it; the
-  20% stop, the profit lock and the VWAP check wait. When the hold ends, the stop looks only at
-  prices from then on, so a dip inside the hold does not sell it later. `minHoldMinutes: 0` turns
-  it off. 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 without; all of
-  it from 4 Dec, when the RBI decision took the call 41% down at 10:05 and back by 10:09. A
-  5-minute hold sold at the bottom of that dip (−₹1,886); the −45% stop never fired.
-- **Exits after the hold, first of:** the option wall above; the stop-loss order, 20% under the buy price until the option is ₹50 up,
+- **Stop-loss** (18% since 2026-12-29, was 20%): a stop-loss order 18% under the buy price
+  (`rider.stopLossPct`), from the moment of the buy. See [18% stop: results](#18-stop-results).
+- **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only that
+  stop-loss, or the option wall above, can sell it; the profit lock and the VWAP check wait. When
+  the hold ends, a price from inside it cannot sell at the profit lock. `minHoldMinutes: 0` turns
+  it off. Until 2026-12-29 the hold had only an emergency stop 45% under the buy price: on 4 Dec
+  the RBI decision took the call 41% down at 10:05 and back by 10:09, and that hold kept it
+  (+₹6,133 in the replay of 2026-12-05). The 18% stop would sell in such a dip.
+- **Exits after the hold, first of:** the option wall above; the stop-loss order, 18% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
   the order is checked every 15 seconds, and a raised lock counts only for prices after the raise,
   also after a restart); the future being on the wrong side of VWAP at :00 or
@@ -134,6 +134,23 @@ Seven rider trades were sold earlier, all of them losers either way. Two days (4
 the whole gain, so expect smaller losses on days that turn, not much extra profit. Over 12 years of
 calculated option prices the three checks were better in 10 of 12 yearly periods; checks all day
 added nothing. Report: History/dec-analysis/RIDER-THREE-EXTRA-CHECKS-2026-12-29.md.
+
+## 18% stop: results
+
+Real option prices, 1 lot, after charges, 70 sessions, 16 Sep – 29 Dec (2026-12-29; the last day
+to 13:52).
+
+|                                          | Rider + bot               | Rider alone             |
+| ---------------------------------------- | ------------------------- | ----------------------- |
+| 20%, only a 45% stop in the first 15 min | +₹107,167 (80 of 157 won) | +₹97,313 (40 of 58 won) |
+| **18% from the buy (now)**               | +₹108,052 (80 of 157 won) | +₹99,365 (40 of 58 won) |
+
+Six rider-alone trades changed (three with the bot), all losers either way, each ₹100–410 smaller. No winner had
+dipped more than 16.8% under its buy price, and no trade fell 18% in its first 15 minutes, so the
+recorded days do not test the missing 45% stop. On calculated option prices for 2,811 days
+(2015 – 15 Sep 2026) the new rule made ₹36,305 less than the old one, ₹27,063 of it from the
+first 15 minutes; that is within chance, and it was better in 6 of 12 years. Report:
+History/dec-analysis/RIDER-BEST-STOP-LOSS-2026-12-29.md.
 
 ## Paper trading and go/no-go
 

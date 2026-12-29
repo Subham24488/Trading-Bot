@@ -89,12 +89,12 @@ So the **bot watches the stop itself** and sends a SELL only when the stop is hi
    - Not filled in 10 s: it changes that order's price once to the new ask, if that is within ₹2.
    - Still not filled after another 10 s: it cancels the order and stores a SKIP "buy order not filled".
 3. It stores the BUY row at the **real average fill price**, with `executed: true` and the order id in the snapshot. The stops are worked out from the real fill:
-   - rider: −45% during the 15-minute hold, then −20%;
+   - rider: −18% from the buy;
    - bot: buy − ₹10.
 
 **Watching the stop (no order at Zerodha)**
 - **Every price tick:** while a real trade is open, the bot listens to that option on Kite's live price stream, reusing [KiteTickerStream](../src/broker/kite/KiteTickerStream.ts) in `full` mode, which carries the bid.
-  - On each tick it compares the last price with the bot's own stop price (`stopTriggerPrice`, which already handles the rider hold, the 20% stop and the profit locks).
+  - On each tick it compares the last price with the bot's own stop price (`stopTriggerPrice`, which already handles the rider hold, the 18% stop and the profit locks).
   - At or under the stop, it sells.
 - **Backup:** the existing 15-second check still runs. It is the backstop if the price stream drops.
 - **Unchanged rules:**
@@ -216,7 +216,7 @@ Live loop start: the bot checks the Kite login (profile), reads cash and connect
 - Update the switching table in [docs/vwap-rider.md](vwap-rider.md).
 
 **Reused, not rewritten:**
-- `stopTriggerPrice`, `riderPremiumStop`, `riderEmergencyStop`, `inRiderMinHold`;
+- `stopTriggerPrice`, `riderPremiumStop`, `inRiderMinHold`;
 - `stopRepriceSeconds`;
 - `estimateOptionsRoundTripCost`;
 - `recordDayRow` (for today's real P&L);
@@ -250,7 +250,7 @@ Live loop start: the bot checks the Kite login (profile), reads cash and connect
   - a buy fills at the ask;
   - an unfilled buy has its price changed once, then is cancelled, and no trade is open;
   - a tick under the stop sells at the bid;
-  - the rider's stop is −45% during the hold and −20% after;
+  - the rider's stop is −18% from the buy, during the hold and after it;
   - the stop follows the profit lock;
   - ticks between reviews do not move the best price;
   - an unfilled sell is moved to the new bid until it fills;
