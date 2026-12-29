@@ -532,6 +532,27 @@ function riderHoldPlanText(boughtAt: Date, params: StrategyParams): string {
   );
 }
 
+/** "72% of NIFTY's biggest stocks (by weight) had risen since 9:30 AM", rounded down. */
+function bigStocksText(side: OptionSide, sharePct: number, sinceMinute: number): string {
+  return (
+    `${Math.floor(sharePct)}% of NIFTY's biggest stocks (by weight) had ` +
+    `${side === 'CE' ? 'risen' : 'fallen'} since ${formatClockTime(sinceMinute)}`
+  );
+}
+
+/** Why the rider did not buy when the biggest NIFTY stocks stopped it, for the SKIP text. */
+export function describeBigStocksSkip(
+  side: OptionSide,
+  sharePct: number,
+  params: StrategyParams,
+): string | null {
+  const rule = params.rider.bigStocks;
+  return rule === null
+    ? null
+    : `The rider did not buy a ${side === 'CE' ? 'call' : 'put'}: only ` +
+        `${bigStocksText(side, sharePct, rule.sinceMinute)}, and it needs at least ${rule.minSharePct}%.`;
+}
+
 /** VWAP rider BUY (vwapRider.ts): no votes or chart plan, and a late profit lock. */
 export function describeRiderBuy(input: {
   now: Date;
@@ -551,6 +572,8 @@ export function describeRiderBuy(input: {
   lots?: number;
   /** The option wall ahead at the buy, where the trade is sold; null when there is none. */
   wallTarget?: number | null;
+  /** % of NIFTY's biggest stocks that had moved the trade's way; null when not checked. */
+  bigStocksPct?: number | null;
 }): string {
   const { candidate, fillPrice, params } = input;
   const above = candidate.side === 'CE';
@@ -584,6 +607,11 @@ export function describeRiderBuy(input: {
       : wallText === null
         ? ` No option wall lies ahead now; it is checked again every 5 minutes, and the trade is also sold if ${candidate.index} comes near one.`
         : ` Also sold, whatever the option price, ${wallText}. The wall is checked again every 5 minutes, and this level moves with it.`;
+  const { bigStocksPct = null } = input;
+  const stocksText =
+    params.rider.bigStocks === null || bigStocksPct === null
+      ? ''
+      : `${bigStocksText(candidate.side, bigStocksPct, params.rider.bigStocks.sinceMinute)}. `;
   const vwapPlan = strong
     ? ''
     : `or if futures close ${above ? 'below' : 'above'} the day's average price ${riderMarksText(params)}, `;
@@ -591,6 +619,7 @@ export function describeRiderBuy(input: {
     `Bought ${lots} lot${lots === 1 ? '' : 's'} (${candidate.lotSize * lots} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
       `at ${formatIstTime(input.now)} to ride the day's move: ${candidate.index} futures were ` +
       `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
+      stocksText +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
       strongText +
       `Plan: sell if the price falls to ${formatInr(input.premiumStop)} (−${params.rider.stopLossPct}%), ` +

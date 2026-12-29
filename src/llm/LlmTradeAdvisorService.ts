@@ -118,7 +118,7 @@ import {
   type OpenPosition,
   type TradeSetup,
 } from '../strategy/decisionEngine.js';
-import { pctChange, type CandlePatternName } from '../strategy/indicators.js';
+import { pctChange, type CandlePatternName, type OptionSide } from '../strategy/indicators.js';
 import {
   paramsVersion,
   strategyParams,
@@ -126,6 +126,7 @@ import {
   type StrategyParams,
 } from '../strategy/params.js';
 import {
+  describeBigStocksSkip,
   describeBuy,
   describeContract,
   describeExit,
@@ -137,6 +138,8 @@ import {
   describeZoneSkip,
 } from '../strategy/rationale.js';
 import {
+  bigStocksAgainst,
+  bigStocksShare,
   checkRiderExit,
   decideRiderEntry,
   inRiderMinHold,
@@ -272,6 +275,11 @@ function summarizeRejections(rejected: readonly CandidateRejection[]): string {
   }
   const reasons = [...counts.entries()].map(([reason, count]) => `${reason} (${count})`);
   return `Checked ${rejected.length} options near the current price: ${reasons.join('; ')}.`;
+}
+
+/** The notes there are, one after another, for the SKIP text. */
+function joinNotes(...notes: readonly (string | null)[]): string {
+  return notes.filter((note) => note !== null).join(' ');
 }
 
 export type UniverseSuggestResult = {
@@ -1142,9 +1150,9 @@ export class LlmTradeAdvisorService {
     now: Date,
   ): Promise<number> {
     const rows = await this.todayRows(now);
-    const ridden = await this.lookForRiderEntry(view, readings, now, rows);
-    if (ridden !== null) {
-      return ridden;
+    const riderNote = await this.lookForRiderEntry(view, readings, now, rows);
+    if (typeof riderNote === 'number') {
+      return riderNote;
     }
     const day = summarizeDay(rows, now);
     const entry = decideEntry({ now, readings, day, vixPct: view.backdrop.vixPct }, this.params);
@@ -1156,6 +1164,7 @@ export class LlmTradeAdvisorService {
       if (typeof zoneNote === 'number') {
         return zoneNote;
       }
+      const detail = joinNotes(riderNote, zoneNote);
       return this.storeSkip({
         view,
         readings,
@@ -1163,7 +1172,7 @@ export class LlmTradeAdvisorService {
         blockedBy: entry.blockedBy,
         leaning: entry.leaning,
         reading: entry.reading,
-        ...(zoneNote ? { detail: zoneNote } : {}),
+        ...(detail ? { detail } : {}),
       });
     }
 
@@ -1206,10 +1215,12 @@ export class LlmTradeAdvisorService {
         blockedBy: planGates.length > 0 ? planGates : ['no-liquid-contract'],
         leaning: { index: entry.index, side: entry.side, score: entry.score },
         reading: entry.reading,
-        detail:
+        detail: joinNotes(
+          riderNote,
           planGates.length > 0
             ? describePlanRejections(rejected, data?.chain ?? [], data?.spot ?? null)
             : summarizeRejections(rejected),
+        ),
       });
     }
 
@@ -1309,14 +1320,15 @@ export class LlmTradeAdvisorService {
 
   /**
    * Flat book: the VWAP rider (vwapRider.ts) gets the first look at its check time. Returns the
-   * rows stored for its BUY, or null when it does not buy, so the bot's own entry check runs.
+   * rows stored for its BUY; when it does not buy, the bot's own entry check runs, and a string
+   * says why for the SKIP text (only when the big stocks stopped it; otherwise null).
    */
   private async lookForRiderEntry(
     view: MarketView,
     readings: IndexReading[],
     now: Date,
     rows: readonly DayRow[],
-  ): Promise<number | null> {
+  ): Promise<number | string | null> {
     const decision = decideRiderEntry(
       {
         now,
@@ -1357,6 +1369,14 @@ export class LlmTradeAdvisorService {
       );
       return null;
     }
+    const bigStocksPct = await this.loadBigStocksPct(decision.index, decision.side, now);
+    if (bigStocksPct !== null && bigStocksAgainst(bigStocksPct, this.params)) {
+      this.logger.info(
+        { reason: 'big-stocks-against', index: decision.index, side: decision.side, bigStocksPct },
+        'VWAP rider: no trade.',
+      );
+      return describeBigStocksSkip(decision.side, bigStocksPct, this.params);
+    }
     const strongDayReasons = riderStrongDayReasons(
       {
         vixPct: view.backdrop.vixPct,
@@ -1376,7 +1396,38 @@ export class LlmTradeAdvisorService {
       setup: 'vwap-rider',
       riderStrongDay,
       strongDayReasons,
+      bigStocksPct,
     });
+  }
+
+  /**
+   * How much of NIFTY's biggest stocks moved the rider's way by its check time (`bigStocksShare`);
+   * null when the rule is off or too few could be read, and the rider then trades without it.
+   */
+  private async loadBigStocksPct(
+    index: IndexOptionName,
+    side: OptionSide,
+    now: Date,
+  ): Promise<number | null> {
+    const { bigStocks: rule, checkMinute } = this.params.rider;
+    // The weights are NIFTY's, so they say nothing about another index.
+    if (rule === null || index !== 'NIFTY') {
+      return null;
+    }
+    const moves = await this.feed.stockMoves(
+      Object.keys(rule.weights),
+      istTimeOnDay(now, rule.sinceMinute),
+      istTimeOnDay(now, checkMinute),
+      rule.minStocks,
+    );
+    const share = bigStocksShare(side, moves, this.params);
+    if (share === null) {
+      this.logger.warn(
+        { read: Object.keys(moves).length, needed: rule.minStocks },
+        'VWAP rider: too few of the biggest stocks could be read; trading without that check.',
+      );
+    }
+    return share;
   }
 
   /** Today's trend days by index, read back with today's rows on the first call of a day. */
@@ -1909,6 +1960,8 @@ export class LlmTradeAdvisorService {
     riderStrongDay?: boolean;
     /** VWAP rider only: why the day is strong, for the BUY rationale. */
     strongDayReasons?: RiderStrongDayReason[];
+    /** VWAP rider only: % of NIFTY's biggest stocks that moved its way; null when not checked. */
+    bigStocksPct?: number | null;
     /** Zone reversal only (a bot trade): the zone and the candle that turned at it. */
     zone?: { zone: Zone; pattern: CandlePatternName };
   }): Promise<number> {
@@ -2008,6 +2061,7 @@ export class LlmTradeAdvisorService {
             gapPct: input.view.backdrop.gapPct,
             lots,
             wallTarget,
+            bigStocksPct: input.bigStocksPct ?? null,
             params: this.params,
           })
         : describeBuy({
@@ -2064,6 +2118,7 @@ export class LlmTradeAdvisorService {
             ...(plan ? { plan } : {}),
             setup,
             ...(rider ? { riderStrongDay: input.riderStrongDay === true, lots } : {}),
+            ...(typeof input.bigStocksPct === 'number' ? { bigStocksPct: input.bigStocksPct } : {}),
             ...(input.zone ? { zone: { ...input.zone.zone, pattern: input.zone.pattern } } : {}),
             ...(levelTarget ? { levelTarget } : {}),
             ...(wallTarget !== null ? { wallTarget } : {}),
@@ -2100,7 +2155,12 @@ export class LlmTradeAdvisorService {
           }
         : {}),
       ...(riderStop !== null
-        ? { premiumStop: riderStop, riderStrongDay: input.riderStrongDay === true, lots }
+        ? {
+            premiumStop: riderStop,
+            riderStrongDay: input.riderStrongDay === true,
+            lots,
+            bigStocksPct: input.bigStocksPct ?? null,
+          }
         : {}),
       ...(levelTarget
         ? { analystLevel: `${levelTarget.kind} ${levelTarget.low}–${levelTarget.high}` }

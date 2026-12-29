@@ -5,7 +5,7 @@ import {
   type IndexOptionName,
   type IndexUnderlying,
 } from '../instruments/kiteIndexUnderlyings.js';
-import { getCatalogTradingsymbols } from '../instruments/kiteInstruments.js';
+import { findKiteInstrument, getCatalogTradingsymbols } from '../instruments/kiteInstruments.js';
 import type { NewsItem, NewsService } from '../news/NewsService.js';
 import { scoreOptionNewsRisk, type OptionNewsRiskLevel } from '../options/greeksIv.js';
 import {
@@ -62,6 +62,8 @@ const MACRO_NEWS_WINDOW_MS = 3 * 60 * 60_000;
 /** Macro headlines move slowly; they are re-fetched at most this often. */
 const MACRO_NEWS_CACHE_MS = 15 * 60_000;
 const MIN_BREADTH_STOCKS = 20;
+/** A stock whose last 1-minute candle began longer ago than this is left out of `stockMoves`. */
+const STOCK_CANDLE_MAX_AGE_MS = 5 * 60_000;
 export const MACRO_QUERIES = [
   { symbol: 'GLOBAL', query: 'global markets Wall Street Fed' },
   { symbol: 'MACRO', query: 'crude oil rupee dollar' },
@@ -335,6 +337,57 @@ export class LiveMarketFeed {
         'Option 1-minute candles failed; the stop-loss order is checked on the quote alone.',
       );
       return [];
+    }
+  }
+
+  /**
+   * How far each stock moved between two times of one day, in %, from its finished 1-minute
+   * candles. Read one after another, as Kite allows about 3 history requests a second. A stock
+   * whose candles cannot be read, or stop well before `until`, is left out; once fewer than
+   * `minStocks` can still be read, the rest are not asked for.
+   */
+  public async stockMoves(
+    symbols: readonly string[],
+    since: Date,
+    until: Date,
+    minStocks: number,
+  ): Promise<Record<string, number>> {
+    const moves: Record<string, number> = {};
+    let missing = 0;
+    for (const symbol of symbols) {
+      if (symbols.length - missing < minStocks) {
+        break;
+      }
+      const move = await this.stockMove(symbol, since, until);
+      if (move === null) {
+        missing += 1;
+      } else {
+        moves[symbol] = move;
+      }
+    }
+    return moves;
+  }
+
+  private async stockMove(symbol: string, since: Date, until: Date): Promise<number | null> {
+    const token = findKiteInstrument(symbol)?.instrumentToken;
+    if (token === undefined) {
+      return null;
+    }
+    try {
+      const candles = await this.kite.getMinuteCandles(
+        token,
+        formatIstWallClock(istDayStart(since)),
+        formatIstWallClock(until),
+      );
+      const bars = completedBars(candles, 1, until);
+      const last = bars.at(-1);
+      if (!last || until.getTime() - Date.parse(last.t) > STOCK_CANDLE_MAX_AGE_MS) {
+        return null;
+      }
+      return pctChange(completedBars(bars, 1, since).at(-1)?.c ?? null, last.c);
+    } catch (error: unknown) {
+      this.logger.warn({ err: error, symbol }, 'Stock 1-minute candles failed; left out.');
+      return null;
     }
   }
 

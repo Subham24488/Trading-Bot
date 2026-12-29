@@ -162,6 +162,8 @@ export const decisionSnapshotSchema = z.object({
         .optional(),
       /** VWAP rider BUY: the option wall (a strike) ahead at the buy. */
       wallTarget: z.number().optional(),
+      /** VWAP rider BUY: % of NIFTY's biggest stocks (by weight) that had moved the trade's way. */
+      bigStocksPct: z.number().optional(),
     })
     .optional(),
   position: z

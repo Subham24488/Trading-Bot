@@ -14,6 +14,18 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Signals against:** no rider trade when the 8 market signals point against that side (a
   negative score for calls, positive for puts; `rider.skipWhenSignalsAgainst`). The bot's own
   entry check runs instead.
+- **Big stocks** (2026-12-29): no rider trade when less than 20% of the ten biggest NIFTY stocks,
+  counted by index weight, has moved the trade's way since 9:30: up for a call, down for a put
+  (`rider.bigStocks`). The bot's own entry check runs instead.
+  - **Prices:** the last ones before 9:30 and before 10:00, from Kite's 1-minute candles. They are
+    read only when the rider is about to buy, which takes 3 to 6 seconds.
+  - **Missing data:** with fewer than 8 of the ten readable, the rider trades without this rule and
+    the log says so.
+  - **Records:** the BUY stores the share that moved its way (`entry.bigStocksPct`). When the rule
+    stops the rider, the log says `big-stocks-against`, and so does the 10:00 SKIP in plain words.
+  - **Weights:** NSE's of 30 Nov 2026. Update `rider.bigStocks.weights` when the ten change.
+  - **Off:** `bigStocks: null`.
+  - **Results:** see [Big-stocks rule: results](#big-stocks-rule-results).
 - **Strong day:** India VIX up 2% or more since yesterday's close at the check
   (`rider.strongDayVixRisePct`), or NIFTY opened 0.5% or more away from yesterday's close either
   way (`rider.strongDayGapPct`), with the signals not against the side. A strong-day trade is
@@ -151,6 +163,22 @@ recorded days do not test the missing 45% stop. On calculated option prices for 
 (2015 – 15 Sep 2026) the new rule made ₹36,305 less than the old one, ₹27,063 of it from the
 first 15 minutes; that is within chance, and it was better in 6 of 12 years. Report:
 History/dec-analysis/RIDER-BEST-STOP-LOSS-2026-12-29.md.
+
+## Big-stocks rule: results
+
+Real option prices, 1 lot, after charges, 70 sessions, 16 Sep – 29 Dec (2026-12-29; the last day
+to 13:52).
+
+|                                  | Rider + bot               | Max drawdown | Rider alone              |
+| -------------------------------- | ------------------------- | ------------ | ------------------------ |
+| Without the rule                 | +₹108,052 (80 of 157 won) | −₹6,295      | +₹99,365 (40 of 58 won)  |
+| **Skipped when under 20% (now)** | +₹115,708 (81 of 153 won) | −₹4,544      | +₹105,988 (40 of 54 won) |
+
+It skipped four rider trades, all losers: 21 Sep, 23 Sep, 4 Nov and 28 Dec. With the bot on, only
+the last three count: on 21 Sep the bot already had a trade open. Four trades are few, and this was
+the best of 75 rules of its kind, so expect less than this. On calculated option prices for 12 older
+years (2015 – 15 Sep 2026) it skipped 46 trades and made ₹45,618 more, better in 9 of 12 years; 15%
+and 25% did about half as well. Report: History/dec-analysis/RIDER-REDUCE-LOSSES-DEC-2026-12-29.md.
 
 ## Paper trading and go/no-go
 

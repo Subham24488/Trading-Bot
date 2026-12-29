@@ -66,6 +66,8 @@ const { parseRssItems } = await import('../src/news/NewsService.js');
 const { blackScholesPrice } = await import('../src/options/greeksIv.js');
 const { fiveMinuteBars, ist, uptrendFuturesBars } = await import('./marketFixtures.js');
 const { DEFAULT_STRATEGY } = await import('../src/strategy/params.js');
+const { findKiteInstrument } = await import('../src/instruments/kiteInstruments.js');
+const { LiveMarketFeed } = await import('../src/services/LiveMarketFeed.js');
 
 describe('parseRssItems', () => {
   it('reads Google-style RSS items', () => {
@@ -1756,6 +1758,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         setup?: string;
         chosen: string;
         candidates: Array<{ symbol: string; ask: number }>;
+        bigStocksPct?: number;
       };
       position?: {
         setup?: string;
@@ -1767,6 +1770,21 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
   };
   const rows = () => storedRows() as RiderRow[];
 
+  const BIG_STOCKS = Object.keys(DEFAULT_STRATEGY.rider.bigStocks!.weights);
+  /** Kite's 1-minute candles with the `risen` big stocks up from 9:30 to 10:00, the rest down. */
+  const stockCandles = (risen: readonly string[]) => async (token: number) => {
+    const stock = BIG_STOCKS.find((name) => findKiteInstrument(name)?.instrumentToken === token);
+    const candle = (hhmm: string, close: number) => ({
+      t: ist('2026-10-21', hhmm).toISOString(),
+      o: close,
+      h: close,
+      l: close,
+      c: close,
+      v: 100,
+    });
+    return stock ? [candle('09:29', 100), candle('09:59', risen.includes(stock) ? 101 : 99)] : [];
+  };
+
   beforeEach(() => {
     createMany.mockClear();
     findFirst.mockReset().mockResolvedValue(null);
@@ -1775,7 +1793,8 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
 
   /**
    * Starts the loop at 10:00 with the rider on; its first row is the rider's BUY. By default a
-   * normal day: VIX +1% and NIFTY opening 0.2% up (under the 0.5% strong-day gap).
+   * normal day: VIX +1% and NIFTY opening 0.2% up (under the 0.5% strong-day gap). Without `risen`
+   * the big stocks have no prices, so the rider trades without that check.
    */
   async function riderBuy(
     options: {
@@ -1783,6 +1802,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       niftyOpen?: number;
       params?: StrategyParams;
       callWall?: number;
+      risen?: readonly string[];
     } = {},
   ) {
     vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
@@ -1793,6 +1813,9 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
     if (options.callWall !== undefined) {
       scenario.setCallWall(options.callWall);
+    }
+    if (options.risen !== undefined) {
+      scenario.getMinuteCandles.mockImplementation(stockCandles(options.risen));
     }
     await scenario.advisor.startDecisionLoop(['NIFTY']);
     scenario.advisor.stop();
@@ -1899,6 +1922,107 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       );
       expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
       expect(completeJson).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('buys when enough of the biggest stocks move its way, and stores how much of them did', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // All but HDFC Bank rose: 79.7% of the ten by index weight.
+      const { buy, getMinuteCandles } = await riderBuy({
+        risen: BIG_STOCKS.filter((stock) => stock !== 'HDFCBANK'),
+      });
+      expect(buy).toMatchObject({
+        action: 'BUY',
+        marketSnapshot: { entry: { setup: 'vwap-rider', bigStocksPct: 79.7 } },
+      });
+      expect(buy?.rationale).toContain(
+        "79% of NIFTY's biggest stocks (by weight) had risen since 9:30 AM.",
+      );
+      expect(buy?.rationale).toContain('Once it is ₹50 above the buy price');
+      expect(getMinuteCandles).toHaveBeenCalledTimes(BIG_STOCKS.length);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not buy when the biggest stocks move the other way; the bot decides by itself', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Only Kotak Bank and M&M rose: 10.4% of the ten by index weight.
+      const { buy, logger } = await riderBuy({ risen: ['KOTAKBANK', 'M&M'] });
+      expect(logger.info).toHaveBeenCalledWith(
+        { reason: 'big-stocks-against', index: 'NIFTY', side: 'CE', bigStocksPct: 10.4 },
+        'VWAP rider: no trade.',
+      );
+      // The bot's own rules were ready to buy at 10:00, so it did.
+      expect(buy).toMatchObject({ action: 'BUY', marketSnapshot: { entry: { setup: 'bot' } } });
+      expect(buy?.marketSnapshot.entry?.bigStocksPct).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says in the 10:00 SKIP why the rider did not buy, when the bot does not buy either', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // A bot trade stopped out at 9:52 keeps the bot in its cooldown at 10:00.
+      const botTrade = { symbol: 'NIFTY26OCT25250CE', tuuid: 'bot-trade', buyPrice: 302.75 };
+      findMany.mockResolvedValue([
+        { ...botTrade, action: 'BUY', decidedAt: ist('2026-10-21', '09:50'), marketSnapshot: {} },
+        {
+          ...botTrade,
+          action: 'EXIT',
+          decidedAt: ist('2026-10-21', '09:52'),
+          sellPrice: 291.3,
+          marketSnapshot: {},
+        },
+      ]);
+      const { buy: skip } = await riderBuy({ risen: ['KOTAKBANK', 'M&M'] });
+      expect(skip).toMatchObject({
+        action: 'SKIP',
+        marketSnapshot: { blockedBy: expect.arrayContaining(['cooldown']) },
+      });
+      expect(skip?.rationale).toContain(
+        "The rider did not buy a call: only 10% of NIFTY's biggest stocks (by weight) had risen " +
+          'since 9:30 AM, and it needs at least 20%.',
+      );
+      expect(skip?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('buys without the check when the stock prices cannot be read, or with the rule off', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // No stock has prices: it stops asking after 3, says so in the log, and buys as before.
+      const unread = await riderBuy();
+      expect(unread.buy).toMatchObject({
+        action: 'BUY',
+        marketSnapshot: { entry: { setup: 'vwap-rider' } },
+      });
+      expect(unread.buy?.marketSnapshot.entry?.bigStocksPct).toBeUndefined();
+      expect(unread.buy?.rationale).not.toContain('biggest stocks');
+      expect(unread.getMinuteCandles).toHaveBeenCalledTimes(3);
+      expect(unread.logger.warn).toHaveBeenCalledWith(
+        { read: 0, needed: 8 },
+        'VWAP rider: too few of the biggest stocks could be read; trading without that check.',
+      );
+
+      // Off: every big stock fell, and the rider still buys its call without asking for them.
+      createMany.mockClear();
+      const off = await riderBuy({
+        risen: [],
+        params: { ...riderOn, rider: { ...riderOn.rider, bigStocks: null } },
+      });
+      expect(off.buy).toMatchObject({
+        action: 'BUY',
+        marketSnapshot: { entry: { setup: 'vwap-rider' } },
+      });
+      expect(off.getMinuteCandles).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -2623,6 +2747,75 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('LiveMarketFeed.stockMoves: how far the biggest stocks moved from 9:30 to 10:00', () => {
+  const day = '2026-10-21';
+  const since = ist(day, '09:30');
+  const until = ist(day, '10:00');
+  const symbols = Object.keys(DEFAULT_STRATEGY.rider.bigStocks!.weights);
+  const tokenOf = (symbol: string) => findKiteInstrument(symbol)!.instrumentToken;
+  const candle = (hhmm: string, close: number) => ({
+    t: ist(day, hhmm).toISOString(),
+    o: close,
+    h: close,
+    l: close,
+    c: close,
+    v: 100,
+  });
+  // Up 1%, from 100 at 9:30 to 101 at 10:00. The 9:30 candle ends after 9:30 and the 10:00 candle
+  // is still forming, so neither may count; with either one the stock would look down.
+  const candles = [
+    candle('09:15', 90),
+    candle('09:29', 100),
+    candle('09:30', 103),
+    candle('09:59', 101),
+    candle('10:00', 80),
+  ];
+  function feedWith(read: (token: number) => Promise<object[]>) {
+    const getMinuteCandles = vi.fn(read);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const feed = new LiveMarketFeed({
+      kite: { getMinuteCandles } as never,
+      news: {} as never,
+      logger,
+    });
+    return { feed, getMinuteCandles, logger };
+  }
+
+  it('compares the last price before 9:30 with the last price before 10:00', async () => {
+    const { feed, getMinuteCandles } = feedWith(async () => candles);
+    const moves = await feed.stockMoves(symbols, since, until, 8);
+    expect(Object.keys(moves)).toEqual(symbols);
+    expect(moves.HDFCBANK).toBeCloseTo(1, 10);
+    expect(getMinuteCandles).toHaveBeenCalledWith(
+      tokenOf('HDFCBANK'),
+      '2026-10-21 00:00:00',
+      '2026-10-21 10:00:00',
+    );
+  });
+
+  it('leaves out a stock with no prices, with old prices, or whose request failed', async () => {
+    const { feed, logger } = feedWith(async (token) => {
+      if (token === tokenOf('RELIANCE')) {
+        throw new Error('timeout');
+      }
+      if (token === tokenOf('INFY')) {
+        return [];
+      }
+      // SBI's prices stop at 9:50.
+      return token === tokenOf('SBIN') ? [candle('09:29', 100), candle('09:50', 101)] : candles;
+    });
+    const moves = await feed.stockMoves(symbols, since, until, 7);
+    expect(symbols.filter((symbol) => !(symbol in moves))).toEqual(['RELIANCE', 'SBIN', 'INFY']);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops asking once fewer than 8 of the 10 can still be read', async () => {
+    const { feed, getMinuteCandles } = feedWith(async () => []);
+    expect(await feed.stockMoves(symbols, since, until, 8)).toEqual({});
+    expect(getMinuteCandles).toHaveBeenCalledTimes(3);
   });
 });
 

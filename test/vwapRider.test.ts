@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { findKiteInstrument } from '../src/instruments/kiteInstruments.js';
 import {
   checkStopOrder,
   riderLockPrice,
@@ -11,6 +12,8 @@ import {
 } from '../src/strategy/decisionEngine.js';
 import { DEFAULT_STRATEGY, type StrategyParams } from '../src/strategy/params.js';
 import {
+  bigStocksAgainst,
+  bigStocksShare,
   checkRiderExit,
   decideRiderEntry,
   inRiderMinHold,
@@ -564,5 +567,55 @@ describe('riderSwitch (RIDER_ENABLED / RIDER_LIVE)', () => {
       enabled: false,
       blocked: false,
     });
+  });
+});
+
+describe('big stocks rule', () => {
+  const rule = DEFAULT_STRATEGY.rider.bigStocks!;
+  const symbols = Object.keys(rule.weights);
+  const off: StrategyParams = { ...on, rider: { ...on.rider, bigStocks: null } };
+  /** Every big stock moved `move` %. */
+  const all = (move: number) => Object.fromEntries(symbols.map((symbol) => [symbol, move]));
+
+  it('counts how much of the biggest stocks moved the way of the trade, by index weight', () => {
+    // HDFC Bank rose and the other nine fell: it is 11.09 of the ten's 54.66, so 20.3%.
+    const moves = { ...all(-0.2), HDFCBANK: 0.1 };
+    expect(bigStocksShare('CE', moves, on)).toBe(20.3);
+    expect(bigStocksShare('PE', moves, on)).toBe(79.7);
+    expect(bigStocksShare('CE', all(0.3), on)).toBe(100);
+    // A price that did not change is on neither side.
+    expect(bigStocksShare('CE', all(0), on)).toBe(0);
+    expect(bigStocksShare('PE', all(0), on)).toBe(0);
+  });
+
+  it('stops the trade under 20%, not at 20%', () => {
+    expect(rule.minSharePct).toBe(20);
+    expect(bigStocksAgainst(19.9, on)).toBe(true);
+    expect(bigStocksAgainst(20, on)).toBe(false);
+    // ICICI Bank alone (18.3%) is too little; HDFC Bank alone (20.3%) is just enough.
+    const alone = (symbol: string) => bigStocksShare('CE', { ...all(-1), [symbol]: 1 }, on)!;
+    expect(bigStocksAgainst(alone('ICICIBANK'), on)).toBe(true);
+    expect(bigStocksAgainst(alone('HDFCBANK'), on)).toBe(false);
+  });
+
+  it('counts only the stocks it could read, and says nothing with fewer than 8', () => {
+    const { HDFCBANK, ICICIBANK, ...eight } = all(-1);
+    expect([HDFCBANK, ICICIBANK]).toEqual([-1, -1]);
+    // Reliance rose: 7.65 of the eight stocks' 33.58.
+    expect(bigStocksShare('CE', { ...eight, RELIANCE: 1 }, on)).toBe(22.8);
+    const { RELIANCE, ...seven } = eight;
+    expect(RELIANCE).toBe(-1);
+    expect(bigStocksShare('CE', seven, on)).toBeNull();
+    expect(bigStocksShare('CE', {}, on)).toBeNull();
+  });
+
+  it('is off with bigStocks: null', () => {
+    expect(bigStocksShare('CE', all(-1), off)).toBeNull();
+    expect(bigStocksAgainst(0, off)).toBe(false);
+  });
+
+  it('finds all ten stocks in the instrument list', () => {
+    expect(symbols).toHaveLength(10);
+    expect(symbols.filter((symbol) => !findKiteInstrument(symbol))).toEqual([]);
   });
 });

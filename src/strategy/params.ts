@@ -136,6 +136,19 @@ export type RiderParams = {
   strongDayLots: number;
   /** No rider trade when the 8 market signals point against the side the future picks. */
   skipWhenSignalsAgainst: boolean;
+  /**
+   * Big stocks: no rider trade when less than `minSharePct` % of the biggest NIFTY stocks, counted
+   * by index weight, has moved the trade's way since `sinceMinute` (up for a call, down for a put).
+   * When fewer than `minStocks` of them can be read, the rider trades without this rule. null turns
+   * it off.
+   */
+  bigStocks: {
+    sinceMinute: number;
+    minSharePct: number;
+    minStocks: number;
+    /** NSE symbol and its weight in NIFTY 50 (%). */
+    weights: Readonly<Record<string, number>>;
+  } | null;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /**
@@ -493,6 +506,28 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // against +₹116,733 at 1 lot, but worst day −₹8,321 against −₹4,236.
     strongDayLots: 1,
     skipWhenSignalsAgainst: true,
+    // 70-session replay (2026-12-29, rider + bot): +₹115,708 against +₹108,052 without, drawdown
+    // −₹4,544 against −₹6,295; rider alone +₹105,988 against +₹99,365. It skipped 4 rider trades,
+    // all losers. On calculated option prices for 2015–2026 it skipped 46 trades and made ₹45,618
+    // more, in 9 of 12 years; 15% and 25% did about half as well.
+    bigStocks: {
+      sinceMinute: 9 * 60 + 30,
+      minSharePct: 20,
+      minStocks: 8,
+      // NSE's weights of 30 Nov 2026 (55% of the index). Update them when the ten change.
+      weights: {
+        HDFCBANK: 11.09,
+        ICICIBANK: 9.99,
+        RELIANCE: 7.65,
+        BHARTIARTL: 5.4,
+        LT: 4.07,
+        SBIN: 3.98,
+        INFY: 3.46,
+        AXISBANK: 3.31,
+        KOTAKBANK: 3.12,
+        'M&M': 2.59,
+      },
+    },
     exitCheckMinutes: [0, 30],
     // 69-session replay (2026-12-29, rider + bot): +₹107,768 against +₹105,780 without, drawdown
     // −₹6,651 against −₹8,692; 7 rider trades sold earlier, all losers either way. Checks every 5

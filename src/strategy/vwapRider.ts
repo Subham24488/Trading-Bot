@@ -9,7 +9,8 @@ import type { IndexReading } from './signals.js';
 /**
  * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
- * strike nearest `rider.targetPremium`. For its first `minHoldMinutes` only its stop, the option
+ * strike nearest `rider.targetPremium`, unless the biggest NIFTY stocks are moving the other way
+ * (`rider.bigStocks`). For its first `minHoldMinutes` only its stop, the option
  * `stopLossPct` under its buy price, or the index reaching the option wall (`wallExit`, read again
  * at every 5-minute review), can sell it. After that it is sold at the first of: that wall, that
  * stop (raised by the profit lock once `lockFromInr` up), the future
@@ -74,6 +75,41 @@ export function vwapSide(reading: RiderReading): OptionSide | null {
 /** True when the 8 market signals point against `side` (a negative score for calls). */
 export function signalsAgainst(reading: Pick<RiderReading, 'score'>, side: OptionSide): boolean {
   return side === 'CE' ? reading.score < 0 : reading.score > 0;
+}
+
+/**
+ * How much of the biggest NIFTY stocks moved the trade's way, in % of their index weight to one
+ * decimal: up for a call, down for a put. `moves` is each stock's change in %; a stock that could
+ * not be read is not in it. null when the rule is off or fewer than `bigStocks.minStocks` were read.
+ */
+export function bigStocksShare(
+  side: OptionSide,
+  moves: Readonly<Record<string, number>>,
+  params: StrategyParams,
+): number | null {
+  const rule = params.rider.bigStocks;
+  if (rule === null) {
+    return null;
+  }
+  let read = 0;
+  let total = 0;
+  let along = 0;
+  for (const [symbol, weight] of Object.entries(rule.weights)) {
+    const move = moves[symbol];
+    if (move === undefined) {
+      continue;
+    }
+    read += 1;
+    total += weight;
+    along += (side === 'CE' ? move > 0 : move < 0) ? weight : 0;
+  }
+  return read >= rule.minStocks && total > 0 ? Number(((along / total) * 100).toFixed(1)) : null;
+}
+
+/** True when too few of the biggest stocks moved the trade's way: no rider trade. */
+export function bigStocksAgainst(sharePct: number, params: StrategyParams): boolean {
+  const rule = params.rider.bigStocks;
+  return rule !== null && sharePct < rule.minSharePct;
 }
 
 /** Why a rider buy counts as a strong day. */

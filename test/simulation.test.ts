@@ -122,12 +122,13 @@ function toMinuteBars(bars: readonly IntradayBar[]): IntradayBar[] {
 
 /**
  * 2026-10-21: the uptrend from the live-loop tests until 10:30, a pullback to today's average
- * price until 10:45, then a quiet drift to the close. Every breadth stock is up and the climb
+ * price until 10:45, then a quiet drift to the close. Every breadth stock is up on yesterday and
+ * moves by `stockStep` a minute (still up on yesterday when it falls), and the climb
  * holds above the first-15-minute range and a rising average price, so it is a trend day; the
  * rules BUY a call at 10:20, when NIFTY futures close above the last hour's high on 3× the day's
  * usual volume.
  */
-function recordedDay(): MarketRecording {
+function recordedDay(stockStep = 0.001): MarketRecording {
   const trend = uptrendFuturesBars({ yesterday: '2026-10-20', today: DAY, startPrice: 24_796 });
   const fiveMinute = [...trend];
   let last = trend.at(-1)!;
@@ -178,7 +179,9 @@ function recordedDay(): MarketRecording {
     .map((stock) => ({
       key: `NSE:${stock.tradingsymbol}`,
       token: stock.instrumentToken,
-      minuteBars: spotMinutes.map((item) => bar(new Date(item.t), 101, 101, 100)),
+      minuteBars: spotMinutes.map((item, minute) =>
+        bar(new Date(item.t), 101 + stockStep * minute, 101 + stockStep * (minute + 1), 100),
+      ),
       prevClose: 100,
       option: false,
     }));
@@ -554,6 +557,35 @@ describe('SimulationService', () => {
         expect(trade.buyAt >= rider!.exitAt!).toBe(true);
       }
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the day to the bot when the biggest stocks fall while the rider wants a call', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ist('2026-10-22', '18:00'));
+    // The day saved by the tests above has rising stocks; this test records its own.
+    const savedDay = path.join(simulationDir, `${DAY}.json`);
+    await rm(savedDay, { force: true });
+    try {
+      const simulator = new SimulationService({
+        llm: unusedLlm(),
+        kite: recorderBroker(recordedDay(-0.001)),
+        news: { fetchIndexNewsOn: vi.fn().mockResolvedValue([]) },
+        logger: logger(),
+        runLock: new DecisionRunLock(),
+        params: { ...DEFAULT_STRATEGY, rider: { ...DEFAULT_STRATEGY.rider, enabled: true } },
+      });
+      const result = await simulator.run({ date: DAY, indexes: ['NIFTY'] });
+      expect(result.trades.length).toBeGreaterThan(0);
+      expect(result.trades.every((trade) => trade.setup === 'bot')).toBe(true);
+      // The bot's own first trade, at the time it has with the rider off.
+      expect(result.trades[0]).toMatchObject({
+        symbol: BOUGHT,
+        buyAt: new Date(ist(DAY, '10:10').getTime() + 20_000).toISOString(),
+      });
+    } finally {
+      await rm(savedDay, { force: true });
       vi.useRealTimers();
     }
   });
