@@ -106,6 +106,7 @@ import {
   isRiderTrade,
   profitLockLevelInr,
   riderLockPrice,
+  stopReason,
   stopTriggerPrice,
   decideEntry,
   riderTradesToday,
@@ -142,7 +143,6 @@ import {
   bigStocksShare,
   checkRiderExit,
   decideRiderEntry,
-  inRiderMinHold,
   riderLots,
   riderPremiumStop,
   riderStrongDayReasons,
@@ -1530,20 +1530,12 @@ export class LlmTradeAdvisorService {
     const reading = readings.find((item) => item.index === position.index) ?? null;
     const lastWall = position.wallTarget ?? null;
     this.updateOptionWall(position, view, reading);
-    if (this.atOptionWall(position, view.spots[position.index])) {
-      return this.storeExit({
-        position,
-        quote,
-        reason: 'option-wall',
-        now,
-        trigger: 'cycle',
-        spots: view.spots,
-        view,
-        readings,
-      });
-    }
+    const atWall = this.atOptionWall(position, view.spots[position.index]);
     const stopBefore = stopTriggerPrice(position, this.params, now);
     const price = this.trackPrice(position, quote);
+    if (atWall) {
+      this.raiseWallStop(position, price);
+    }
     if (stopTriggerPrice(position, this.params, now) > stopBefore) {
       // A raised stop counts for prices from now on, as at the buy. Everything up to now was
       // checked against the old stop above; the candle still forming may show a low from before.
@@ -1582,6 +1574,7 @@ export class LlmTradeAdvisorService {
           params: this.params,
           now,
           lastWall,
+          atWall,
         })
       : describeHold({ position, price, netPnlInr, reading, params: this.params });
     const stored = await this.persist({
@@ -1622,6 +1615,7 @@ export class LlmTradeAdvisorService {
         : position.peakPrice >= position.entryPrice + this.params.profitLockInr,
       profitLockPrice: this.profitLockPrice(position),
       ...(position.wallTarget !== undefined ? { optionWall: position.wallTarget } : {}),
+      ...(position.wallStop !== undefined ? { wallStop: position.wallStop } : {}),
     });
     return stored;
   }
@@ -1659,12 +1653,24 @@ export class LlmTradeAdvisorService {
   }
 
   /**
-   * A VWAP rider trade is sold once the index reaches its option wall (`rider.wallExit`), also
-   * inside its minimum hold. Checked at the 5-minute reviews only, as in the backtest. Never a
-   * bot trade.
+   * True when the index is at the option wall of a VWAP rider trade, or past it. Checked at the
+   * 5-minute reviews only, as in the backtest, also inside the minimum hold. Never a bot trade.
    */
   private atOptionWall(position: OpenTrade, spot: number | undefined): boolean {
     return isRiderTrade(position) && riderWallReached(position, spot ?? null, this.params);
+  }
+
+  /**
+   * At the option wall the stop-loss of a VWAP rider trade moves up to `wallExit.stopGapInr` under
+   * the option's price; it never moves down. If the wall breaks, the trade goes on.
+   */
+  private raiseWallStop(position: OpenTrade, price: number | null): void {
+    const rule = this.params.rider.wallExit;
+    if (rule === null || price === null) {
+      return;
+    }
+    const stop = Number((price - rule.stopGapInr).toFixed(2));
+    position.wallStop = Math.max(position.wallStop ?? 0, stop);
   }
 
   /** The exit rules of the setup that bought the trade: the VWAP rider's, or the bot's own. */
@@ -1795,15 +1801,9 @@ export class LlmTradeAdvisorService {
       return this.storeExit({ ...input, reason: check.reason });
     }
     if (check.action === 'SOLD') {
-      // Once the profit lock has moved the stop-loss order up, its sale is the profit lock's.
-      const locked = isRiderTrade(position)
-        ? !inRiderMinHold(position, now, this.params) &&
-          riderLockPrice(position, this.params) !== null
-        : this.params.profitStepInr > 0 &&
-          profitLockLevelInr(position.entryPrice, position.peakPrice, this.params) !== null;
       return this.storeExit({
         ...input,
-        reason: locked ? 'profit-lock' : 'stop-loss',
+        reason: stopReason(position, this.params, now),
         stopFillPrice: check.price,
       });
     }
@@ -1886,12 +1886,14 @@ export class LlmTradeAdvisorService {
         : buySnapshot?.entry?.wallTarget !== undefined
           ? { wallTarget: buySnapshot.entry.wallTarget }
           : {}),
+      // It also keeps the stop-loss that was moved up at the wall.
+      ...(latest?.wallStop !== undefined ? { wallStop: latest.wallStop } : {}),
       // The stop-loss order is checked again from the buy, in case it triggered while stopped.
       stopCheckedFrom: trade.enteredAt,
       stopTriggeredAt: null,
     };
-    if (this.profitLockPrice(this.position) !== null) {
-      // The profit lock was raised after the buy, so only prices since the last stored row count.
+    if (this.profitLockPrice(this.position) !== null || this.position.wallStop !== undefined) {
+      // The stop was raised after the buy, so only prices since the last stored row count.
       this.position.stopCheckedFrom = trade.latestAt;
     }
     this.applyDecisionState('HOLD', trade.symbol, trade.instrumentToken);
@@ -1984,7 +1986,8 @@ export class LlmTradeAdvisorService {
     const lots = rider ? riderLots(input.riderStrongDay === true, this.params) : 1;
     const quantity = candidate.lotSize * lots;
     const entrySpot = input.view.spots[candidate.index] ?? input.reading.spot ?? null;
-    // A bot trade notes the analyst zone ahead, a rider trade the option wall ahead: it is sold there.
+    // A bot trade notes the analyst zone ahead, where it is sold; a rider trade the option wall
+    // ahead, where its stop-loss moves up.
     const levelTarget =
       rider || this.params.analystLevelExit === null
         ? null
@@ -2482,6 +2485,7 @@ export class LlmTradeAdvisorService {
       setup: position.setup ?? 'bot',
       ...(position.riderStrongDay !== undefined ? { riderStrongDay: position.riderStrongDay } : {}),
       ...(position.wallTarget !== undefined ? { wallTarget: position.wallTarget } : {}),
+      ...(position.wallStop !== undefined ? { wallStop: position.wallStop } : {}),
     };
   }
 

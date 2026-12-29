@@ -60,7 +60,8 @@ export const EXIT_REASONS = [
   'vwap-cross',
   // Bot trades (analystLevelExit.ts): the index reached the analyst zone noted at the buy.
   'analyst-level',
-  // VWAP rider (vwapRider.ts): the index reached the option wall.
+  // VWAP rider (vwapRider.ts): sold at the stop-loss that had moved up at the option wall. Until
+  // 2026-12-29 the trade was sold at the wall itself.
   'option-wall',
 ] as const;
 
@@ -126,10 +127,15 @@ export type OpenPosition = {
   /** Bot trades: the analyst zone ahead at the buy, where the trade is sold. Absent: none. */
   levelTarget?: LevelTarget;
   /**
-   * VWAP rider trades: the option wall (a strike) where the trade is sold, read again at every
+   * VWAP rider trades: the option wall (a strike) where the stop-loss moves up, read again at every
    * 5-minute review. null: no wall ahead for now. Absent: a bot trade, or `rider.wallExit` is off.
    */
   wallTarget?: number | null;
+  /**
+   * VWAP rider trades: the stop-loss set at the option wall (an option price); it only moves up.
+   * Absent until the index has reached a wall.
+   */
+  wallStop?: number;
 };
 
 export function isRiderTrade(position: Pick<OpenPosition, 'setup'>): boolean {
@@ -651,8 +657,10 @@ export function riderLockPrice(
  * has been `profitLockInr` above its buy price, then the profit lock (with the defaults: the buy
  * price, then ₹5 higher for every further ₹5 gain). It only ever moves up. A VWAP rider trade
  * keeps its wide stop until it is `rider.lockFromInr` up, then keeps a share of its best gain:
- * the bot's ₹5 steps would sell the rallies it is there to ride. Given `now`, a rider trade
- * inside its minimum hold has only its planned stop: the profit lock waits for the hold to end.
+ * the bot's ₹5 steps would sell the rallies it is there to ride. A stop set at the option wall
+ * (`wallStop`) counts whenever it is the highest. Given `now`, a rider trade inside its minimum
+ * hold has only its planned stop and the one from the wall: the profit lock waits for the hold to
+ * end.
  */
 export function stopTriggerPrice(
   position: OpenPosition,
@@ -660,8 +668,9 @@ export function stopTriggerPrice(
   now?: Date,
 ): number {
   if (isRiderTrade(position)) {
-    const fixed =
+    const planned =
       position.premiumStop ?? position.entryPrice * (1 - params.rider.stopLossPct / 100);
+    const fixed = Math.max(planned, position.wallStop ?? 0);
     if (now && inRiderMinHold(position, now, params)) {
       return fixed;
     }
@@ -677,6 +686,29 @@ export function stopTriggerPrice(
 }
 
 /**
+ * What a sale at the trade's stop-loss order is named after: the profit lock or, for a VWAP rider
+ * trade, the option wall once one of them has moved the order up; otherwise the planned stop.
+ */
+export function stopReason(
+  position: OpenPosition,
+  params: StrategyParams,
+  now?: Date,
+): 'stop-loss' | 'profit-lock' | 'option-wall' {
+  if (!isRiderTrade(position)) {
+    const locked =
+      params.profitStepInr > 0 &&
+      profitLockLevelInr(position.entryPrice, position.peakPrice, params) !== null;
+    return locked ? 'profit-lock' : 'stop-loss';
+  }
+  const { wallStop } = position;
+  if (wallStop !== undefined && wallStop >= stopTriggerPrice(position, params, now)) {
+    return 'option-wall';
+  }
+  const inHold = now !== undefined && inRiderMinHold(position, now, params);
+  return !inHold && riderLockPrice(position, params) !== null ? 'profit-lock' : 'stop-loss';
+}
+
+/**
  * The stop-loss limit order that rests in the market from the moment the BUY fills until the
  * trade is sold, checked every 15 seconds and before each full review. A stale position and the
  * square-off come first. The order triggers when the option trades at or under its stop and
@@ -688,9 +720,9 @@ export function stopTriggerPrice(
  * the last trade and the bid comes off. A price under the limit leaves the order unfilled; once
  * it has waited `stopRepriceSeconds` (`reprice`), it is sold at the bid.
  *
- * A rider trade's minimum hold: until it ends only the planned stop applies. Candles that began
- * before it ended are held to that stop too, so a profit lock that starts after the hold cannot
- * sell on a price from inside it.
+ * A rider trade's minimum hold: until it ends the profit lock does not apply. Candles that began
+ * before it ended are held to the stop without the lock too, so a profit lock that starts after
+ * the hold cannot sell on a price from inside it.
  */
 export function checkStopOrder(
   input: {

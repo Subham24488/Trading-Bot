@@ -1765,6 +1765,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         premiumStop?: number | null;
         profitLockPrice?: number | null;
         wallTarget?: number | null;
+        wallStop?: number;
       };
     };
   };
@@ -1918,7 +1919,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         'Once it is ₹50 above the buy price, the stop-loss order moves up to keep 60% of its best gain',
       );
       expect(buy?.rationale).toContain(
-        'For the first 15 minutes (until 10:15 AM) only that stop-loss or the option wall can sell it.',
+        'For the first 15 minutes (until 10:15 AM) only that stop-loss can sell it.',
       );
       expect(buy?.rationale).not.toMatch(/\b(VWAP|EMA|RSI|PCR|OI|delta|IV)\b/i);
       expect(completeJson).not.toHaveBeenCalled();
@@ -2384,49 +2385,6 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
-  // The test market's call wall is 25,250, so a call is sold from 25,212 up (0.15% short of it).
-  it('notes the option wall at the buy and sells the rider trade there', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      const { advisor, buy, entry, at, setNiftySpot } = await riderBuy();
-      expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_250);
-      expect(buy?.rationale).toContain('only that stop-loss or the option wall can sell it');
-      expect(buy?.rationale?.length).toBeLessThanOrEqual(1_200);
-      expect(
-        buy?.rationale?.endsWith(
-          'Also sold, whatever the option price, if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest). The wall is checked again every 5 minutes, and this level moves with it.',
-        ),
-      ).toBe(true);
-
-      // Just short of the wall: HOLD, naming the wall.
-      at(entry + 30);
-      setNiftySpot(25_210);
-      vi.setSystemTime(ist('2026-10-21', '10:20'));
-      await advisor.runDecisionCycle();
-      expect(rows().at(-1)?.action).toBe('HOLD');
-      expect(rows().at(-1)?.rationale).toContain(
-        'at any time it also sells if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest).',
-      );
-
-      // At the wall: sold at the bid.
-      setNiftySpot(25_213);
-      vi.setSystemTime(ist('2026-10-21', '10:25'));
-      await advisor.runDecisionCycle();
-      const exit = rows().at(-1);
-      expect(exit).toMatchObject({
-        action: 'EXIT',
-        tuuid: buy?.tuuid,
-        marketSnapshot: { trigger: 'cycle', exit: { reason: 'option-wall', priceSource: 'bid' } },
-      });
-      expect(Number(exit?.sellPrice)).toBeGreaterThan(entry + 29);
-      expect(exit?.rationale).toContain(
-        'NIFTY reached the option wall, at 25,250 at this check (the call strike with the most open interest), where rises often stall, so the trade was sold there as planned.',
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   // One 5-minute review at `hhmm`; returns the row it stored.
   const reviewAt = async (advisor: { runDecisionCycle: () => Promise<unknown> }, hhmm: string) => {
     vi.setSystemTime(ist('2026-10-21', hhmm));
@@ -2434,7 +2392,136 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     return rows().at(-1);
   };
 
-  it('moves the sell level when the option wall moves up, and sells at the new wall', async () => {
+  // The test market's call wall is 25,250, so a call is at it from 25,212 up (0.15% short of it).
+  it('moves the stop-loss up at the option wall, and sells there if the option falls back', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, entry, at, setNiftySpot } = await riderBuy();
+      expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_250);
+      expect(buy?.rationale?.length).toBeLessThanOrEqual(1_200);
+      expect(
+        buy?.rationale?.endsWith(
+          "Also, if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest), the stop-loss moves up to ₹20 under the option's price, so the trade goes on if the wall breaks. The wall is checked again every 5 minutes, and this level moves with it.",
+        ),
+      ).toBe(true);
+
+      // Just short of the wall: the stop-loss stays 18% under the buy price.
+      at(entry + 30);
+      setNiftySpot(25_210);
+      const before = await reviewAt(advisor, '10:20');
+      expect(before?.action).toBe('HOLD');
+      expect(before?.marketSnapshot.position?.wallStop).toBeUndefined();
+      expect(before?.rationale).toContain(
+        "; if NIFTY rises to 25,212, near the option wall at 25,250 (the call strike with the most open interest), the stop-loss moves up to ₹20 under the option's price.",
+      );
+
+      // At the wall: not sold; the stop-loss is now ₹20 under the option's price.
+      setNiftySpot(25_213);
+      const atWall = await reviewAt(advisor, '10:25');
+      expect(atWall).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
+      const stop = Number(atWall?.currentPrice) - 20;
+      expect(atWall?.marketSnapshot.position?.wallStop).toBeCloseTo(stop, 2);
+      expect(atWall?.rationale).toContain(
+        `the stop-loss order sells at ₹${stop.toFixed(2)} (moved up at the option wall; it moves up to keep 60% of its best gain once the option reaches`,
+      );
+      expect(atWall?.rationale).toContain(
+        'NIFTY has reached the option wall at 25,250 (the call strike with the most open interest): if the wall breaks, the trade goes on, and if it holds, the stop-loss sells it.',
+      );
+
+      // The wall holds and the option falls back to that stop: sold there.
+      setNiftySpot(25_180);
+      at(stop - 1);
+      const exit = await reviewAt(advisor, '10:35');
+      expect(exit).toMatchObject({
+        action: 'EXIT',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { exit: { reason: 'option-wall', priceSource: 'stop-order' } },
+      });
+      expect(Number(exit?.sellPrice)).toBeGreaterThan(entry);
+      expect(exit?.rationale).toContain(
+        `NIFTY had reached the option wall (the call strike with the most open interest), where rises often stall, so the stop-loss had moved up to ₹${stop.toFixed(2)}; the option then slipped back to it.`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('goes on when the wall breaks: the stop-loss follows the price up, never down', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at, setNiftySpot } = await riderBuy();
+      at(entry + 30);
+      setNiftySpot(25_213);
+      const first = (await reviewAt(advisor, '10:20'))?.marketSnapshot.position?.wallStop as number;
+      expect(first).toBeCloseTo(entry + 10, 0);
+      // Past the wall with a higher option price: the stop-loss moves up with it.
+      at(entry + 45);
+      setNiftySpot(25_270);
+      const second = await reviewAt(advisor, '10:25');
+      expect(second?.action).toBe('HOLD');
+      expect(second?.marketSnapshot.position?.wallStop).toBeCloseTo(first + 15, 0);
+      // A small dip, still past the wall: it stays where it is.
+      at(entry + 40);
+      const third = await reviewAt(advisor, '10:35');
+      expect(third?.action).toBe('HOLD');
+      expect(third?.marketSnapshot.position?.wallStop).toBe(
+        second?.marketSnapshot.position?.wallStop,
+      );
+      // ₹100 up the profit lock keeps ₹60. The stop from the wall, ₹80 up, is higher and counts.
+      at(entry + 100);
+      setNiftySpot(25_350);
+      const high = await reviewAt(advisor, '10:40');
+      expect(high?.marketSnapshot.position?.profitLockPrice).toBeCloseTo(entry + 60, 0);
+      expect(high?.marketSnapshot.position?.wallStop).toBeCloseTo(entry + 80, 0);
+      expect(high?.rationale).toContain('(moved up at the option wall);');
+      // It still sells on the average-price check and by 15:10, like every rider trade.
+      expect(await reviewAt(advisor, '15:10')).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'square-off' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not sell on a low from before the stop-loss moved up at the wall', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, entry, at, setNiftySpot, getMinuteCandles } = await riderBuy();
+      const candle = (hhmm: string, low: number) => ({
+        t: ist('2026-10-21', hhmm).toISOString(),
+        o: low + 2,
+        h: low + 3,
+        l: low,
+        c: low + 2,
+        v: 1_000,
+      });
+      const reviewLate = async (hhmm: string, seconds: number) => {
+        vi.setSystemTime(new Date(ist('2026-10-21', hhmm).getTime() + seconds * 1_000));
+        await advisor.runDecisionCycle();
+        return rows().at(-1);
+      };
+      // The 10:40 candle traded at the buy price, then ran up to +₹30 before the review.
+      getMinuteCandles.mockResolvedValue([candle('10:40', entry)]);
+      at(entry + 30);
+      setNiftySpot(25_213);
+      const raised = await reviewLate('10:40', 21);
+      expect(raised?.marketSnapshot.position?.wallStop).toBeCloseTo(entry + 10, 0);
+      // Seconds later the same candle still shows that low: it was before the stop-loss moved up.
+      expect((await reviewLate('10:40', 40))?.action).toBe('HOLD');
+      // A later candle that trades under it does sell.
+      const stop = raised?.marketSnapshot.position?.wallStop as number;
+      getMinuteCandles.mockResolvedValue([candle('10:40', entry), candle('10:41', stop - 1)]);
+      expect(await reviewLate('10:41', 40)).toMatchObject({
+        action: 'EXIT',
+        marketSnapshot: { exit: { reason: 'option-wall' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the new wall when the option wall moves up', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy({
@@ -2442,44 +2529,45 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       });
       expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_150);
       at(entry + 30);
-      // The wall has moved up by the next review: NIFTY at the old wall no longer sells.
+      // The wall has moved up by the next review: NIFTY at the old wall no longer counts.
       setCallWall(25_250);
       setNiftySpot(25_150);
       const moved = await reviewAt(advisor, '10:20');
       expect(moved?.action).toBe('HOLD');
       expect(moved?.marketSnapshot.position?.wallTarget).toBe(25_250);
+      expect(moved?.marketSnapshot.position?.wallStop).toBeUndefined();
       expect(moved?.rationale).toContain(
         'near the option wall at 25,250 (the call strike with the most open interest; it was at 25,150 at the last check)',
       );
       // Unchanged at the review after: the text no longer names the old wall.
       expect((await reviewAt(advisor, '10:25'))?.rationale).not.toContain('at the last check');
       setNiftySpot(25_213);
-      const exit = await reviewAt(advisor, '10:30');
-      expect(exit).toMatchObject({
-        action: 'EXIT',
+      const atWall = await reviewAt(advisor, '10:30');
+      expect(atWall).toMatchObject({
+        action: 'HOLD',
         tuuid: buy?.tuuid,
-        marketSnapshot: { exit: { reason: 'option-wall' }, position: { wallTarget: 25_250 } },
+        marketSnapshot: { position: { wallTarget: 25_250 } },
       });
+      expect(atWall?.marketSnapshot.position?.wallStop).toBeCloseTo(entry + 10, 0);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('sells at once when the option wall has moved down to where NIFTY already is', async () => {
+  it('moves the stop-loss at once when the option wall has come down to where NIFTY is', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, buy, entry, at, setNiftySpot, setCallWall } = await riderBuy();
       expect(buy?.marketSnapshot.entry?.wallTarget).toBe(25_250);
       at(entry + 30);
       setNiftySpot(25_120);
-      expect((await reviewAt(advisor, '10:20'))?.action).toBe('HOLD');
+      const before = await reviewAt(advisor, '10:20');
+      expect(before?.marketSnapshot.position?.wallStop).toBeUndefined();
       setCallWall(25_150);
-      const exit = await reviewAt(advisor, '10:25');
-      expect(exit).toMatchObject({
-        action: 'EXIT',
-        marketSnapshot: { exit: { reason: 'option-wall' } },
-      });
-      expect(exit?.rationale).toContain('NIFTY reached the option wall, at 25,150 at this check');
+      const atWall = await reviewAt(advisor, '10:25');
+      expect(atWall?.action).toBe('HOLD');
+      expect(atWall?.marketSnapshot.position?.wallStop).toBeCloseTo(entry + 10, 0);
+      expect(atWall?.rationale).toContain('NIFTY has reached the option wall at 25,150');
     } finally {
       vi.useRealTimers();
     }
@@ -2520,28 +2608,29 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       setCallWall(25_200);
       expect((await reviewAt(advisor, '10:25'))?.marketSnapshot.position?.wallTarget).toBe(25_200);
       setNiftySpot(25_163);
-      expect(await reviewAt(advisor, '10:30')).toMatchObject({
-        action: 'EXIT',
-        marketSnapshot: { exit: { reason: 'option-wall' } },
-      });
+      const atWall = await reviewAt(advisor, '10:30');
+      expect(atWall?.action).toBe('HOLD');
+      expect(atWall?.marketSnapshot.position?.wallStop).toBeCloseTo(entry + 10, 0);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('sells at the option wall inside the first 15 minutes too, at a loss as well', async () => {
+  it('moves the stop-loss up at the wall inside the first 15 minutes too, and can sell there', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, entry, at, setNiftySpot } = await riderBuy();
-      at(entry - 5);
-      vi.setSystemTime(ist('2026-10-21', '10:05'));
-      await advisor.runDecisionCycle();
-      expect(rows().at(-1)?.action).toBe('HOLD');
-      expect(rows().at(-1)?.rationale).toContain('or the option wall can sell it');
+      at(entry + 5);
       setNiftySpot(25_213);
-      vi.setSystemTime(ist('2026-10-21', '10:10'));
-      await advisor.runDecisionCycle();
-      expect(rows().at(-1)).toMatchObject({
+      const hold = await reviewAt(advisor, '10:05');
+      expect(hold?.action).toBe('HOLD');
+      const stop = hold?.marketSnapshot.position?.wallStop as number;
+      expect(stop).toBeCloseTo(entry - 15, 0);
+      expect(hold?.rationale).toContain(
+        `until 10:15 AM only the stop-loss order at ₹${stop.toFixed(2)} can sell it`,
+      );
+      at(stop - 1);
+      expect(await reviewAt(advisor, '10:10')).toMatchObject({
         action: 'EXIT',
         marketSnapshot: { exit: { reason: 'option-wall' } },
       });
@@ -2550,7 +2639,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
-  it('checks the option wall at the 5-minute reviews, not every 15 seconds', async () => {
+  it('looks for the wall at the 5-minute reviews only; the moved stop-loss sells within 15 seconds', async () => {
     vi.useFakeTimers({
       toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
     });
@@ -2561,20 +2650,32 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     let stop: (() => unknown) | undefined;
     try {
       vi.setSystemTime(new Date(ist('2026-10-21', '10:00').getTime() + 20_000));
-      const { advisor, setNiftyOpen, setNiftySpot } = await optionsAdvisorScenario({
-        params: riderOn,
-      });
+      const { advisor, setNiftyOpen, setNiftySpot, setOptionPriceFactor, optionPrice } =
+        await optionsAdvisorScenario({ params: riderOn });
       stop = () => advisor.stop();
       setNiftyOpen(25_050);
       await advisor.startDecisionLoop(['NIFTY']);
-      expect(rows().map((row) => row.action)).toEqual(['BUY']);
+      const [buy] = rows();
+      const entry = Number(buy?.buyPrice);
+      const at = (price: number) =>
+        setOptionPriceFactor((price - 0.1) / optionPrice(buy?.symbol as string));
+      // ₹30 under the buy price with NIFTY at the wall: nothing happens before the next review.
       setNiftySpot(25_213);
+      await advance(30_000);
+      at(entry - 30);
+      await advance(30_000);
+      at(entry);
       await advance(60_000);
       expect(rows().map((row) => row.action)).toEqual(['BUY']);
-      await advance(5 * 60_000);
-      expect(rows()[1]).toMatchObject({
+      await advance(3 * 60_000);
+      expect(rows().map((row) => row.action)).toEqual(['BUY', 'HOLD']);
+      expect(rows()[1]?.marketSnapshot.position?.wallStop).toBeCloseTo(entry - 20, 0);
+      // The review moved the stop-loss; now the same dip sells at the next 15-second check.
+      at(entry - 22);
+      await advance(15_000);
+      expect(rows()[2]).toMatchObject({
         action: 'EXIT',
-        marketSnapshot: { trigger: 'cycle', exit: { reason: 'option-wall' } },
+        marketSnapshot: { trigger: 'monitor', exit: { reason: 'option-wall' } },
       });
     } finally {
       stop?.();
@@ -2617,22 +2718,94 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         });
       vi.setSystemTime(new Date(ist('2026-10-21', '10:25').getTime() + 20_000));
       const second = await optionsAdvisorScenario({ params: riderOn });
-      // The wall cannot be read at the first review, so the last one (25,250) still sells it.
+      // The wall cannot be read at the first review, so the last one (25,250) still counts.
       second.setMissingOi('NIFTY26OCT25200CE');
       second.setNiftySpot(25_213);
       await second.advisor.startDecisionLoop(['NIFTY']);
       second.advisor.stop();
-      expect(rows().at(-1)).toMatchObject({
+      const atWall = rows().at(-1);
+      expect(atWall).toMatchObject({
+        action: 'HOLD',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { position: { wallTarget: 25_250 } },
+      });
+      expect(atWall?.marketSnapshot.position?.wallStop).toBeCloseTo(
+        Number(atWall?.currentPrice) - 20,
+        2,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('after a restart, keeps the stop-loss from the wall and ignores lows from before it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, entry, at, setNiftySpot } = await riderBuy();
+      at(entry + 30);
+      setNiftySpot(25_213);
+      const hold = await reviewAt(advisor, '10:40');
+      const stop = hold?.marketSnapshot.position?.wallStop as number;
+      expect(stop).toBeCloseTo(entry + 10, 0);
+      const candle = (hhmm: string, low: number) => ({
+        t: ist('2026-10-21', hhmm).toISOString(),
+        o: low + 2,
+        h: low + 3,
+        l: low,
+        c: low + 2,
+        v: 1_000,
+      });
+      // Restarts the bot at 10:46 with NIFTY back from the wall; returns the last row it stores.
+      const restart = async (candles: object[]) => {
+        const stored = {
+          symbol: buy?.symbol,
+          instrumentToken: buy?.instrumentToken,
+          tuuid: buy?.tuuid,
+          buyPrice: entry,
+        };
+        const at1000 = ist('2026-10-21', '10:00');
+        findFirst
+          .mockResolvedValueOnce({
+            ...stored,
+            action: 'HOLD',
+            marketSnapshot: hold?.marketSnapshot,
+            decidedAt: ist('2026-10-21', '10:40'),
+            currentPrice: Number(hold?.currentPrice),
+          })
+          .mockResolvedValueOnce({
+            ...stored,
+            action: 'BUY',
+            marketSnapshot: buy?.marketSnapshot,
+            asOf: at1000,
+            decidedAt: at1000,
+          });
+        vi.setSystemTime(new Date(ist('2026-10-21', '10:46').getTime() + 20_000));
+        const next = await optionsAdvisorScenario({ params: riderOn });
+        next.setNiftySpot(25_180);
+        next.setOptionPriceFactor((entry + 24.9) / next.optionPrice(buy?.symbol as string));
+        next.getMinuteCandles.mockResolvedValue(candles);
+        await next.advisor.startDecisionLoop(['NIFTY']);
+        next.advisor.stop();
+        return rows().at(-1);
+      };
+      // 10:20 traded at the buy price, before the stop-loss moved up: that does not sell it now.
+      expect(await restart([candle('10:20', entry), candle('10:45', entry + 20)])).toMatchObject({
+        action: 'HOLD',
+        tuuid: buy?.tuuid,
+        marketSnapshot: { position: { wallStop: stop } },
+      });
+      // A dip under it while the bot was stopped does.
+      expect(await restart([candle('10:20', entry), candle('10:44', stop - 1)])).toMatchObject({
         action: 'EXIT',
         tuuid: buy?.tuuid,
-        marketSnapshot: { exit: { reason: 'option-wall' }, position: { wallTarget: 25_250 } },
+        marketSnapshot: { exit: { reason: 'option-wall' } },
       });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('is off with wallExit null: no wall noted, no wall sale', async () => {
+  it('is off with wallExit null: no wall noted, and the stop-loss does not move', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { advisor, buy, setNiftySpot } = await riderBuy({
@@ -2646,12 +2819,13 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       await advisor.runDecisionCycle();
       expect(rows().at(-1)?.action).toBe('HOLD');
       expect(rows().at(-1)?.rationale).not.toContain('option wall');
+      expect(rows().at(-1)?.marketSnapshot.position?.wallStop).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('never sells a bot trade at the option wall', async () => {
+  it('never moves the stop-loss of a bot trade at the option wall', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
@@ -2665,6 +2839,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       vi.setSystemTime(ist('2026-10-21', '10:35'));
       await advisor.runDecisionCycle();
       expect(rows()[1]).toMatchObject({ action: 'HOLD', tuuid: buy?.tuuid });
+      expect(rows()[1]?.marketSnapshot.position?.wallStop).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

@@ -99,7 +99,7 @@ export type RiderParams = {
   targetPremium: number;
   /**
    * Stop on the option price, % below the buy price, from the moment of the buy; only the profit
-   * lock below raises it.
+   * lock and the option wall below raise it.
    */
   stopLossPct: number;
   /**
@@ -110,15 +110,16 @@ export type RiderParams = {
   /** Share of the best gain the rider's profit lock keeps (0.6 keeps 60%). */
   lockKeepFraction: number;
   /**
-   * Selling a rider trade at the option wall (the strike with the most open interest: calls above
-   * for a call, puts below for a put). The wall is noted at the buy and read again at every
-   * 5-minute review, as it moves during the day; the trade is sold at the first review with the
-   * index within `nearPct` of the wall, also inside the minimum hold. null turns it off.
+   * The option wall (the strike with the most open interest: calls above for a call, puts below
+   * for a put). It is noted at the buy and read again at every 5-minute review, as it moves during
+   * the day. At each review with the index within `nearPct` of the wall, or past it, the stop-loss
+   * moves up to `stopGapInr` ₹ under the option's price, never down, also inside the minimum hold.
+   * If the wall breaks, the trade goes on; if it holds, the stop-loss sells it. null turns it off.
    */
-  wallExit: { nearPct: number } | null;
+  wallExit: { nearPct: number; stopGapInr: number } | null;
   /**
-   * Minutes after the buy when only the `stopLossPct` stop and the option wall above can sell a
-   * rider trade: the profit lock and the VWAP exit wait. 0 turns the hold off.
+   * Minutes after the buy when only the stop-loss (`stopLossPct`, or the one set at the option
+   * wall) can sell a rider trade: the profit lock and the VWAP exit wait. 0 turns the hold off.
    */
   minHoldMinutes: number;
   /**
@@ -486,11 +487,11 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     // −₹33,000).
     lockFromInr: 50,
     lockKeepFraction: 0.6,
-    // Added on request (2026-12-21); it has cost money so far. 60-session replay (16 Sep – 18 Dec),
-    // rider + bot: +₹92,216 against +₹119,260 without; rider alone +₹76,224 against +₹97,021, 33
-    // of 49 won in both. A wall that moved nearer sold big runs early (6 Nov: +₹1,747 against
-    // +₹16,212). With the wall fixed at the buy: +₹115,326, rider alone +₹99,039.
-    wallExit: { nearPct: 0.15 },
+    // 70-session replay (2026-12-29, 16 Sep – 29 Dec), rider + bot: +₹148,551 against +₹115,708
+    // for selling at the wall (the rule from 2026-12-21) and +₹142,013 without a wall rule;
+    // drawdown −₹3,741, −₹4,544 and −₹6,285. 6 Nov alone is ₹14,462 of the gain. ₹20 was the best
+    // of about 80 versions tried; on calculated option prices for 2015–2026 none was clearly better.
+    wallExit: { nearPct: 0.15, stopGapInr: 20 },
     // 55-session replay (2026-12-05, rider on): +₹91,777 against +₹85,644 with no hold, all from
     // 4 Dec, when the RBI decision took the call 41% down at 10:05 and back up by 10:09. The hold
     // then had only a −45% stop; since 2026-12-29 the 18% stop works in it too and would sell there.

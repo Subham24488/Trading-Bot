@@ -9,6 +9,7 @@ import {
   levelRoomPct,
   profitFloor,
   profitLockLevelInr,
+  stopReason,
   stopTriggerPrice,
   type ExitReason,
   type GateId,
@@ -493,30 +494,46 @@ function lotsText(position: Pick<OpenPosition, 'lots'>): string {
   return `${lots} lot${lots === 1 ? '' : 's'}`;
 }
 
+/** "the stop-loss moves up to ₹20 under the option's price": what happens at the option wall. */
+function riderWallStopText(rule: NonNullable<StrategyParams['rider']['wallExit']>): string {
+  return `the stop-loss moves up to ₹${rule.stopGapInr} under the option's price`;
+}
+
 /**
- * "if NIFTY falls to 25,839, near the option wall at 25,800 (the put strike with the most open
- * interest)": where a rider trade is sold at its option wall; null when it has none. `lastWall`
- * is the wall at the review before, named when it has moved since.
+ * What the option wall does to a rider trade; null when it has none. Before the wall: "if NIFTY
+ * falls to 25,839, near the option wall at 25,800 (the put strike with the most open interest), the
+ * stop-loss moves up to ₹20 under the option's price". `atWall`: the index is there at this review.
+ * `lastWall` is the wall at the review before, named when it has moved since.
  */
-function riderWallText(
-  index: string,
-  side: OptionSide,
-  wall: number | null | undefined,
-  params: StrategyParams,
-  lastWall: number | null = null,
-): string | null {
-  const rule = params.rider.wallExit;
+function riderWallText(input: {
+  index: string;
+  side: OptionSide;
+  wall: number | null | undefined;
+  params: StrategyParams;
+  lastWall?: number | null | undefined;
+  atWall?: boolean | undefined;
+}): string | null {
+  const { index, side, wall } = input;
+  const rule = input.params.rider.wallExit;
   if (rule === null || wall === null || wall === undefined) {
     return null;
   }
-  const sellAt = wholeNumber.format(levelSellSpot({ price: wall }, side, rule));
+  const lastWall = input.lastWall ?? wall;
   const moved =
-    lastWall === null || lastWall === wall
-      ? ''
-      : `; it was at ${wholeNumber.format(lastWall)} at the last check`;
+    lastWall === wall ? '' : `; it was at ${wholeNumber.format(lastWall)} at the last check`;
+  const wallAt =
+    `the option wall at ${wholeNumber.format(wall)} ` +
+    `(the ${side === 'CE' ? 'call' : 'put'} strike with the most open interest${moved})`;
+  if (input.atWall) {
+    return (
+      `${index} has reached ${wallAt}: if the wall breaks, the trade goes on, and if it holds, ` +
+      'the stop-loss sells it'
+    );
+  }
+  const near = wholeNumber.format(levelSellSpot({ price: wall }, side, rule));
   return (
-    `if ${index} ${side === 'CE' ? 'rises' : 'falls'} to ${sellAt}, near the option wall at ` +
-    `${wholeNumber.format(wall)} (the ${side === 'CE' ? 'call' : 'put'} strike with the most open interest${moved})`
+    `if ${index} ${side === 'CE' ? 'rises' : 'falls'} to ${near}, near ${wallAt}, ` +
+    riderWallStopText(rule)
   );
 }
 
@@ -526,10 +543,7 @@ function riderHoldPlanText(boughtAt: Date, params: StrategyParams): string {
   if (endsAt === null) {
     return '';
   }
-  return (
-    `For the first ${params.rider.minHoldMinutes} minutes (until ${formatIstTime(endsAt)}) only that stop-loss` +
-    `${params.rider.wallExit === null ? '' : ' or the option wall'} can sell it. `
-  );
+  return `For the first ${params.rider.minHoldMinutes} minutes (until ${formatIstTime(endsAt)}) only that stop-loss can sell it. `;
 }
 
 /** "72% of NIFTY's biggest stocks (by weight) had risen since 9:30 AM", rounded down. */
@@ -570,7 +584,7 @@ export function describeRiderBuy(input: {
   gapPct?: number | null;
   /** Lots bought (1 unless a strong day buys more). */
   lots?: number;
-  /** The option wall ahead at the buy, where the trade is sold; null when there is none. */
+  /** The option wall ahead at the buy, where the stop-loss moves up; null when there is none. */
   wallTarget?: number | null;
   /** % of NIFTY's biggest stocks that had moved the trade's way; null when not checked. */
   bigStocksPct?: number | null;
@@ -600,13 +614,19 @@ export function describeRiderBuy(input: {
     ? `Strong day: ${why.join(' and ')}, and the market signals do not point against the trade, so it ` +
       `${lots > 1 ? `is bought with ${lots} lots and ` : ''}is not sold on the day's average price checks. `
     : '';
-  const wallText = riderWallText(candidate.index, candidate.side, input.wallTarget, params);
+  const { wallExit } = params.rider;
+  const wallText = riderWallText({
+    index: candidate.index,
+    side: candidate.side,
+    wall: input.wallTarget,
+    params,
+  });
   const wallPlan =
-    params.rider.wallExit === null
+    wallExit === null
       ? ''
       : wallText === null
-        ? ` No option wall lies ahead now; it is checked again every 5 minutes, and the trade is also sold if ${candidate.index} comes near one.`
-        : ` Also sold, whatever the option price, ${wallText}. The wall is checked again every 5 minutes, and this level moves with it.`;
+        ? ` No option wall lies ahead now; it is checked again every 5 minutes, and ${riderWallStopText(wallExit)} if ${candidate.index} comes near one.`
+        : ` Also, ${wallText}, so the trade goes on if the wall breaks. The wall is checked again every 5 minutes, and this level moves with it.`;
   const { bigStocksPct = null } = input;
   const stocksText =
     params.rider.bigStocks === null || bigStocksPct === null
@@ -642,6 +662,8 @@ export function describeRiderHold(input: {
   now?: Date;
   /** The option wall at the review before, named in the text when it has moved. */
   lastWall?: number | null;
+  /** True when the index is at the option wall, or past it, at this review. */
+  atWall?: boolean;
 }): string {
   const { position, params } = input;
   const contract = describeContract(position);
@@ -652,22 +674,27 @@ export function describeRiderHold(input: {
   const strong = position.riderStrongDay === true;
   const locked = riderLockPrice(position, params) !== null;
   const lockText = locked
-    ? ` (the profit lock, keeping ${riderKeepText(params)} of ${formatInr(position.peakPrice - position.entryPrice)})`
+    ? `the profit lock, keeping ${riderKeepText(params)} of ${formatInr(position.peakPrice - position.entryPrice)}`
     : params.rider.lockFromInr > 0
-      ? ` (it moves up to keep ${riderKeepText(params)} once the option reaches ${formatInr(position.entryPrice + params.rider.lockFromInr)})`
+      ? `it moves up to keep ${riderKeepText(params)} once the option reaches ${formatInr(position.entryPrice + params.rider.lockFromInr)}`
       : '';
-  const wallText = riderWallText(
-    position.index,
-    position.side,
-    position.wallTarget,
+  // The stop from the option wall is named while it is the highest; the profit lock may come later.
+  const stopText =
+    stopReason(position, params) === 'option-wall'
+      ? `moved up at the option wall${locked || lockText === '' ? '' : `; ${lockText}`}`
+      : lockText;
+  const wallText = riderWallText({
+    index: position.index,
+    side: position.side,
+    wall: position.wallTarget,
     params,
-    input.lastWall,
-  );
+    lastWall: input.lastWall,
+    atWall: input.atWall,
+  });
   const holdText =
     inHold && holdEndsAt !== null
       ? `until ${formatIstTime(holdEndsAt)} only the stop-loss order at ` +
-        `${formatInr(stopTriggerPrice(position, params, input.now))}` +
-        `${params.rider.wallExit === null ? '' : ' or the option wall'} can sell it; after that `
+        `${formatInr(stopTriggerPrice(position, params, input.now))} can sell it; after that `
       : '';
   const squareOff = formatClockTime(params.rider.squareOffMinute);
   const vwapText = strong
@@ -675,8 +702,8 @@ export function describeRiderHold(input: {
     : `it also sells if futures close ${above ? 'below' : 'above'} the day's average price ` +
       `${riderMarksText(params)}, and by ${squareOff} at the latest`;
   const exits =
-    `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}${lockText}; ${vwapText}` +
-    (wallText === null ? '' : `; at any time it also sells ${wallText}`);
+    `${holdText}the stop-loss order sells at ${formatInr(stopPrice)}` +
+    `${stopText === '' ? '' : ` (${stopText})`}; ${vwapText}${wallText === null ? '' : `; ${wallText}`}`;
   const pnlPct = pctChange(position.entryPrice, input.price);
   if (input.price === null || pnlPct === null) {
     return finish(
@@ -876,12 +903,9 @@ const EXIT_TEXT: Record<ExitReason, (params: StrategyParams, position: OpenPosit
       : `${position.index} reached the analyst level that lay ahead when we bought, so the trade was sold there as planned`;
   },
   'option-wall': (_, position) =>
-    `${position.index} reached the option wall` +
-    (typeof position.wallTarget === 'number'
-      ? `, at ${wholeNumber.format(position.wallTarget)} at this check`
-      : '') +
-    ` (the ${position.side === 'CE' ? 'call' : 'put'} strike with the most open interest), ` +
-    `where ${position.side === 'CE' ? 'rises' : 'falls'} often stall, so the trade was sold there as planned`,
+    `${position.index} had reached the option wall (the ${position.side === 'CE' ? 'call' : 'put'} strike with ` +
+    `the most open interest), where ${position.side === 'CE' ? 'rises' : 'falls'} often stall, so the stop-loss had ` +
+    `moved up${position.wallStop === undefined ? '' : ` to ${formatInr(position.wallStop)}`}; the option then slipped back to it`,
   'vwap-cross': (p, position) =>
     `futures closed ${position.side === 'CE' ? 'below' : 'above'} the day's average traded price ` +
     `at one of the checks ${riderMarksText(p)}, so the day's move this trade was riding had turned`,

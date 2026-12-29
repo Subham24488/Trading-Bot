@@ -5,6 +5,7 @@ import {
   checkStopOrder,
   riderLockPrice,
   riderTradesToday,
+  stopReason,
   stopTriggerPrice,
   summarizeDay,
   type DayRow,
@@ -471,12 +472,12 @@ describe('rider minimum hold (first 15 minutes)', () => {
   });
 });
 
-describe('rider sale at the option wall (2026-12-21)', () => {
+describe('rider option wall', () => {
   const walls = { callWall: 26_000, putWall: 25_800 };
   const off: StrategyParams = { ...on, rider: { ...on.rider, wallExit: null } };
 
   it('notes the call wall for a call and the put wall for a put', () => {
-    expect(on.rider.wallExit).toEqual({ nearPct: 0.15 });
+    expect(on.rider.wallExit).toEqual({ nearPct: 0.15, stopGapInr: 20 });
     expect(riderWallTarget({ side: 'CE', spot: 25_861, ...walls }, on)).toBe(26_000);
     expect(riderWallTarget({ side: 'PE', spot: 25_861, ...walls }, on)).toBe(25_800);
   });
@@ -526,7 +527,7 @@ describe('rider sale at the option wall (2026-12-21)', () => {
     expect(riderWallReached(call, 25_961, on)).toBe(true);
   });
 
-  it('never sells a trade without a wall, or without an index price', () => {
+  it('is never reached without a wall, or without an index price', () => {
     expect(riderWallReached({ side: 'CE' }, 26_500, on)).toBe(false);
     expect(riderWallReached({ side: 'CE', wallTarget: null }, 26_500, on)).toBe(false);
     expect(riderWallReached({ side: 'CE', wallTarget: 26_000 }, null, on)).toBe(false);
@@ -535,6 +536,73 @@ describe('rider sale at the option wall (2026-12-21)', () => {
   it('is off with wallExit null', () => {
     expect(riderWallTarget({ side: 'CE', spot: 25_861, ...walls }, off)).toBeNull();
     expect(riderWallReached({ side: 'CE', wallTarget: 26_000 }, 26_100, off)).toBe(false);
+  });
+});
+
+describe('rider stop-loss at the option wall', () => {
+  // Bought at ₹300 at 10:00: the planned stop is ₹246 (18% under).
+  const trade: OpenPosition = {
+    symbol: 'NIFTY26OCT24900CE',
+    index: 'NIFTY',
+    side: 'CE',
+    strike: 24_900,
+    expiry: '2026-10-27',
+    token: 1,
+    entryPrice: 300,
+    enteredAt: ist(DAY, '10:00'),
+    peakPrice: 330,
+    troughPrice: 300,
+    lotSize: 65,
+    entryDelta: 0.5,
+    entrySpot: 25_000,
+    stopSpot: null,
+    premiumStop: 246,
+    setup: 'vwap-rider',
+  };
+  const at1100 = ist(DAY, '11:00');
+  const stopOf = (changes: Partial<OpenPosition>, now = at1100) => {
+    const position = { ...trade, ...changes };
+    return [stopTriggerPrice(position, on, now), stopReason(position, on, now)];
+  };
+
+  it('uses the highest stop, and names the sale after it', () => {
+    expect(stopOf({})).toEqual([246, 'stop-loss']);
+    expect(stopOf({ wallStop: 310 })).toEqual([310, 'option-wall']);
+    // A wall stop under the planned stop changes nothing.
+    expect(stopOf({ wallStop: 240 })).toEqual([246, 'stop-loss']);
+    // ₹60 up, the profit lock is at ₹336.
+    expect(stopOf({ peakPrice: 360 })).toEqual([336, 'profit-lock']);
+    expect(stopOf({ peakPrice: 360, wallStop: 330 })).toEqual([336, 'profit-lock']);
+    expect(stopOf({ peakPrice: 360, wallStop: 340 })).toEqual([340, 'option-wall']);
+  });
+
+  it('works in the first 15 minutes too, when the profit lock still waits', () => {
+    const at1010 = ist(DAY, '10:10');
+    expect(stopOf({ peakPrice: 360 }, at1010)).toEqual([246, 'stop-loss']);
+    expect(stopOf({ peakPrice: 360, wallStop: 330 }, at1010)).toEqual([330, 'option-wall']);
+  });
+
+  it('sells when the option falls to it, and holds above it', () => {
+    const check = (low: number) =>
+      checkStopOrder(
+        {
+          now: at1100,
+          position: { ...trade, wallStop: 310 },
+          bars: [{ t: ist(DAY, '10:59').toISOString(), o: 325, h: 325, l: low, c: low, v: 1_000 }],
+          lastPrice: low,
+          bid: low,
+          reprice: false,
+        },
+        on,
+      );
+    expect(check(311)).toEqual({ action: 'HOLD' });
+    expect(check(309)).toEqual({ action: 'SOLD', price: 309.95 });
+  });
+
+  it('names a bot sale after its profit lock or its stop, as before', () => {
+    const bot = { ...trade, setup: 'bot' as const, peakPrice: 305, premiumStop: 290 };
+    expect(stopReason(bot, on, at1100)).toBe('stop-loss');
+    expect(stopReason({ ...bot, peakPrice: 312 }, on, at1100)).toBe('profit-lock');
   });
 });
 

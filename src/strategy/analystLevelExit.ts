@@ -5,8 +5,8 @@ import { analystZones, type WeekLevels } from './zoneReversal.js';
  * Selling a bot trade at the analyst levels (see docs/zone-reversal.md). At the buy, the bot
  * notes the nearest analyst zone ahead of the price: the next zone above for a call, the next
  * zone below for a put. The trade is sold once the index comes within `nearPct` of that zone,
- * where moves often stall. VWAP rider trades are never sold at analyst zones; they are sold at
- * the option wall instead (`rider.wallExit`, vwapRider.ts).
+ * where moves often stall. VWAP rider trades are never sold at analyst zones; their stop-loss
+ * moves up at the option wall instead (`rider.wallExit`, vwapRider.ts).
  */
 export type LevelTarget = {
   kind: 'support' | 'resistance';

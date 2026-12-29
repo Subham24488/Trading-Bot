@@ -10,13 +10,13 @@ import type { IndexReading } from './signals.js';
  * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
  * strike nearest `rider.targetPremium`, unless the biggest NIFTY stocks are moving the other way
- * (`rider.bigStocks`). For its first `minHoldMinutes` only its stop, the option
- * `stopLossPct` under its buy price, or the index reaching the option wall (`wallExit`, read again
- * at every 5-minute review), can sell it. After that it is sold at the first of: that wall, that
- * stop (raised by the profit lock once `lockFromInr` up), the future
- * closing on the wrong side of VWAP at a half-hour mark or an extra check (`extraExitChecks`:
- * 10:15, 10:20, 10:25), or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot held a trade in 41 of 82 rallies and kept 15% of their points;
- * with the rider, 50 and 29%.
+ * (`rider.bigStocks`). For its first `minHoldMinutes` only its stop-loss can sell it: the option
+ * `stopLossPct` under its buy price, moved up when the index reaches the option wall (`wallExit`,
+ * read again at every 5-minute review). After that it is sold at the first of: that stop-loss (also
+ * raised by the profit lock once `lockFromInr` up), the future closing on the wrong side of VWAP at
+ * a half-hour mark or an extra check (`extraExitChecks`: 10:15, 10:20, 10:25), or
+ * `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot held a trade in 41 of 82 rallies
+ * and kept 15% of their points; with the rider, 50 and 29%.
  */
 
 /** What the rider reads from an index: its futures price against today's futures VWAP. */
@@ -212,7 +212,7 @@ export function riderPremiumStop(entryPrice: number, params: StrategyParams): nu
 }
 
 /**
- * The option wall a rider trade is sold at: the call wall for a call, the put wall for a put.
+ * The option wall ahead of a rider trade: the call wall for a call, the put wall for a put.
  * `spot` is the index at the buy. null when the wall is unknown, when the index was already at it
  * or past it at the buy, or when `wallExit` is off.
  */
@@ -235,7 +235,7 @@ export function riderWallTarget(
 
 /**
  * The option wall of an open rider trade at a 5-minute review. Open interest moves during the
- * day, so the wall is read again each time and the sell level moves with it. The last wall stays
+ * day, so the wall is read again each time and its level moves with it. The last wall stays
  * when the new one cannot be trusted: no wall in the data, or a strike without open interest (its
  * quote is missing, and it could be the biggest).
  */
@@ -277,10 +277,7 @@ export function riderHoldEndsAt(enteredAt: Date, params: StrategyParams): Date |
   return minutes > 0 ? new Date(enteredAt.getTime() + minutes * 60_000) : null;
 }
 
-/**
- * True while a rider trade is inside its minimum hold, when only its stop-loss and the option wall
- * can sell it.
- */
+/** True while a rider trade is inside its minimum hold, when only its stop-loss can sell it. */
 export function inRiderMinHold(
   position: { enteredAt: Date },
   now: Date,
@@ -314,8 +311,7 @@ export function nearestToTargetPremium<T extends { ask: number | null }>(
  * Open rider trade, checked in order: stale position, square-off, the minimum hold (nothing else
  * is checked until it ends), then (at a half-hour mark or an extra check after the buy) the future
  * closing on the wrong side of VWAP, except for a strong-day trade. The stop on the option price is the
- * stop-loss order (`riderPremiumStop`, from the buy on), not here; the sale at the option wall is
- * `riderWallReached`.
+ * stop-loss order (`riderPremiumStop` from the buy on, moved up at the option wall), not here.
  */
 export function checkRiderExit(
   input: {

@@ -45,38 +45,45 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   Since 2026-12-09 the bot also buys the option nearest ₹300 (`botTargetPremium`), but keeps
   its fee target, profit-lock room check and ₹10 stop; `botTargetPremium: null` goes back to
   the strike closest to delta 0.40.
-- **Option wall sale** (2026-12-21): the option wall is the strike with the most open interest:
-  the call wall for a call, the put wall for a put. The trade is sold at the bid at the first
-  5-minute review with NIFTY within 0.15% of that strike (`rider.wallExit.nearPct`), whatever the
-  option price, also inside the minimum hold; the stop-loss order is checked first.
-  - **The wall moves:** it is noted at the buy and read again at every 5-minute review. If it has
-    moved, the sell level moves with it, so a wall that moves to where NIFTY already is sells at
-    that review. It is not checked between reviews.
+- **Option wall** (stop-loss instead of a sale since 2026-12-29): the option wall is the strike
+  with the most open interest: the call wall for a call, the put wall for a put. At each 5-minute
+  review with NIFTY within 0.15% of that strike (`rider.wallExit.nearPct`), or past it, the
+  stop-loss moves up to ₹20 under the option's price (`rider.wallExit.stopGapInr`), also inside the
+  minimum hold. If the wall breaks, the trade goes on; if it holds, the stop-loss sells it.
+  - **Only up:** the stop-loss never moves down. The highest of the three counts: 18% under the buy
+    price, the profit lock, or this one. All other exits stay as they are.
+  - **Speed:** it moves at the 5-minute reviews only, but like every stop-loss it is checked every
+    15 seconds. Prices from before it moved do not sell the trade, also after a restart.
+  - **The wall moves:** it is noted at the buy and read again at every 5-minute review, and the
+    newest one counts. When it comes to where NIFTY already is, the stop-loss moves up at that
+    review.
   - **No wall:** a wall NIFTY was already at (within 0.15%) or past at the buy is not used. A new
     one that appears later is.
   - **Missing data:** if the wall cannot be read, or a strike's open interest is missing, the last
     wall stays.
   - **Records:** the BUY names the wall (`entry.wallTarget`); each HOLD names the current one, and
-    the one before when it has moved (`position.wallTarget`, also used after a restart); the EXIT
+    the one before when it has moved (`position.wallTarget`), and the stop-loss set there
+    (`position.wallStop`); both are also used after a restart. When that stop-loss sells, the EXIT
     reason is `option-wall`.
   - **Off:** `wallExit: null`.
-  - **Results:** it has cost money so far; see [Option wall sale: results](#option-wall-sale-results).
+  - **Results:** see [Option wall: results](#option-wall-results).
 - **Stop-loss** (18% since 2026-12-29, was 20%): a stop-loss order 18% under the buy price
   (`rider.stopLossPct`), from the moment of the buy. See [18% stop: results](#18-stop-results).
 - **Minimum hold:** for the first 15 minutes after the buy (`rider.minHoldMinutes`) only that
-  stop-loss, or the option wall above, can sell it; the profit lock and the VWAP check wait. When
-  the hold ends, a price from inside it cannot sell at the profit lock. `minHoldMinutes: 0` turns
-  it off. Until 2026-12-29 the hold had only an emergency stop 45% under the buy price: on 4 Dec
-  the RBI decision took the call 41% down at 10:05 and back by 10:09, and that hold kept it
-  (+₹6,133 in the replay of 2026-12-05). The 18% stop would sell in such a dip.
-- **Exits after the hold, first of:** the option wall above; the stop-loss order, 18% under the buy price until the option is ₹50 up,
-  then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
-  the order is checked every 15 seconds, and a raised lock counts only for prices after the raise,
-  also after a restart); the future being on the wrong side of VWAP at :00 or
-  :30, or at one of the extra checks below (`vwap-cross`, not on a strong day); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
-  `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on): +₹82,348 with the lock
-  against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost
-  ₹18,000–33,000 by selling the all-day runs early.
+  stop-loss, or the one moved up at the option wall, can sell it; the profit lock and the VWAP
+  check wait. When the hold ends, a price from inside it cannot sell at the profit lock.
+  `minHoldMinutes: 0` turns it off. Until 2026-12-29 the hold had only an emergency stop 45% under
+  the buy price: on 4 Dec the RBI decision took the call 41% down at 10:05 and back by 10:09, and
+  that hold kept it (+₹6,133 in the replay of 2026-12-05). The 18% stop would sell in such a dip.
+- **Exits after the hold, first of:** the stop-loss order, 18% under the buy price until the option
+  is ₹50 up, then at 60% of its best gain kept (`profit-lock`), or at the option wall's stop-loss
+  while that is higher (`option-wall`); the future being on the wrong side of VWAP at :00 or :30, or
+  at one of the extra checks below (`vwap-cross`, not on a strong day); 15:10. The best price moves
+  at the 5-minute reviews, the order is checked every 15 seconds, and a raised stop counts only for
+  prices after the raise, also after a restart. The lock is `rider.lockFromInr` /
+  `rider.lockKeepFraction`; `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on):
+  +₹82,348 with the lock against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks
+  from ₹30 cost ₹18,000–33,000 by selling the all-day runs early.
 - **Extra average-price checks** (2026-12-29): the same VWAP check also runs at 10:15, 10:20 and
   10:25 (`rider.extraExitChecks`), so a turn soon after the 10:00 buy is sold before 10:30. Never on
   a strong day. For this check the 15-minute hold is counted in clock minutes, so a 10:15 review that
@@ -116,21 +123,29 @@ Limits: one short, trending window; most profit from a few days (6 Nov +₹13,51
 weekly with at least 2 trading days left, so time decay will cost more; 10:00 was the best of 7
 check times tried.
 
-## Option wall sale: results
+## Option wall: results
 
-Real option prices, 1 lot, after charges, 60 sessions: 16 Sep – 7 Dec and 14–18 Dec (2026-12-21).
+Real option prices, 1 lot, after charges, 70 sessions, 16 Sep – 29 Dec (2026-12-29; 8–11 Dec with
+monthly options).
 
-|                        | Rider + bot               | Rider alone             |
-| ---------------------- | ------------------------- | ----------------------- |
-| Without the wall sale  | +₹119,260 (65 of 122 won) | +₹97,021 (33 of 49 won) |
-| **Moving wall (now)**  | +₹92,216 (69 of 133 won)  | +₹76,224 (33 of 49 won) |
-| Wall fixed at the buy  | +₹115,326 (68 of 128 won) | +₹99,039 (33 of 49 won) |
-| Only moves further off | +₹109,937 (69 of 131 won) | +₹93,055 (33 of 49 won) |
+|                                             | Rider + bot               | Max drawdown | Rider alone              |
+| ------------------------------------------- | ------------------------- | ------------ | ------------------------ |
+| Sold at the wall (21–29 Dec)                | +₹115,708 (81 of 153 won) | −₹4,544      | +₹105,988 (40 of 54 won) |
+| No wall rule (`wallExit: null`)             | +₹142,013 (77 of 141 won) | −₹6,285      | +₹130,189 (40 of 54 won) |
+| **Stop ₹20 under the option's price (now)** | +₹148,551 (78 of 143 won) | −₹3,741      | +₹138,676 (41 of 54 won) |
 
-The moving wall helped in December (rider + bot +₹8,509 against +₹1,395) and cost in October
-(−₹15,352) and November (−₹18,336). The wall often moves nearer to the price, which sold the big
-runs early: 6 Nov (−₹14,465), 8 Oct (−₹4,748), 21 Oct (−₹4,188). Report:
-History/dec-analysis/RIDER-WALL-MOVING-2026-12-21.md.
+With the bot on, 20 days changed against the sale at the wall: 12 better and 8 worse, none of the 8
+by more than ₹1,300. A wall that breaks earns more: 6 Nov alone is ₹14,462 of the gain, and 8, 19
+and 21 Oct ₹4,200–4,800 each. December with the rider's real weekly options, rider alone: +₹36,203
+against +₹30,948, almost all of it from 10 Dec.
+
+Expect less than this: ₹20 was the best of about 80 versions. On calculated option prices for 12
+older years (2015 – 15 Sep 2026), with NIFTY's round hundreds in place of the real walls, ₹20 made
+₹46,790 less than the sale and ₹25 made ₹38,022 more, both within chance. Report:
+History/dec-analysis/RIDER-STOP-AT-OPTION-WALL-DEC-2026-12-29.md.
+
+The sale at the wall sold big runs early when the wall moved nearer to the price
+(History/dec-analysis/RIDER-WALL-MOVING-2026-12-21.md).
 
 ## Extra average-price checks: results
 
@@ -167,7 +182,7 @@ History/dec-analysis/RIDER-BEST-STOP-LOSS-2026-12-29.md.
 ## Big-stocks rule: results
 
 Real option prices, 1 lot, after charges, 70 sessions, 16 Sep – 29 Dec (2026-12-29; the last day
-to 13:52).
+to 13:52), still selling at the option wall.
 
 |                                  | Rider + bot               | Max drawdown | Rider alone              |
 | -------------------------------- | ------------------------- | ------------ | ------------------------ |
