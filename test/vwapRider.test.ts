@@ -111,8 +111,49 @@ describe('checkRiderExit', () => {
     checkRiderExit({ now: ist(DAY, hhmm), position, reading: read }, on);
   const below = reading({ futuresPrice: 24_990 });
 
-  it('holds between half-hour marks even when the future dips under VWAP', () => {
-    expect(exitAt('10:15', below)).toEqual({ action: 'HOLD' });
+  it('holds between checks even when the future dips under VWAP', () => {
+    for (const time of ['10:05', '10:10', '10:35', '10:45', '11:15']) {
+      expect(exitAt(time, below)).toEqual({ action: 'HOLD' });
+    }
+  });
+
+  it('also sells at 10:15, 10:20 and 10:25 when the future is under VWAP', () => {
+    for (const time of ['10:15', '10:20', '10:25']) {
+      expect(exitAt(time, below)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+      expect(exitAt(time, reading())).toEqual({ action: 'HOLD' });
+    }
+  });
+
+  it('sells a put at the extra checks when the future is above VWAP', () => {
+    const put = { side: 'PE' as const, enteredAt: ist(DAY, '10:00') };
+    expect(exitAt('10:15', reading(), put)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+    expect(exitAt('10:15', below, put)).toEqual({ action: 'HOLD' });
+  });
+
+  it('does not miss the 10:15 check when that review starts a few milliseconds early', () => {
+    const boughtAt = new Date(ist(DAY, '10:00').getTime() + 20_003);
+    const reviewAt = new Date(ist(DAY, '10:15').getTime() + 20_001);
+    expect(
+      checkRiderExit(
+        { now: reviewAt, position: { side: 'CE', enteredAt: boughtAt }, reading: below },
+        on,
+      ),
+    ).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+  });
+
+  it('skips the extra checks a late buy has not held long enough for', () => {
+    const late = { side: 'CE' as const, enteredAt: ist(DAY, '10:04') };
+    expect(exitAt('10:15', below, late)).toEqual({ action: 'HOLD' });
+    expect(exitAt('10:20', below, late)).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
+  });
+
+  it('checks only on the hour and half-hour when the extra checks are off', () => {
+    const off: StrategyParams = { ...on, rider: { ...on.rider, extraExitChecks: [] } };
+    const exit = (hhmm: string) =>
+      checkRiderExit({ now: ist(DAY, hhmm), position: call, reading: below }, off);
+    expect(exit('10:15')).toEqual({ action: 'HOLD' });
+    expect(exit('10:25')).toEqual({ action: 'HOLD' });
+    expect(exit('10:30')).toEqual({ action: 'EXIT', reason: 'vwap-cross' });
   });
 
   it('sells a call at a half-hour mark when the future closes under VWAP', () => {
@@ -306,6 +347,7 @@ describe('rider confidence tiers', () => {
     const under = reading({ futuresPrice: 24_990 });
     const exit = (hhmm: string) =>
       checkRiderExit({ now: ist(DAY, hhmm), position: strongCall, reading: under }, on);
+    expect(exit('10:15')).toEqual({ action: 'HOLD' });
     expect(exit('10:30')).toEqual({ action: 'HOLD' });
     expect(exit('12:00')).toEqual({ action: 'HOLD' });
     expect(exit('15:10')).toEqual({ action: 'EXIT', reason: 'square-off' });

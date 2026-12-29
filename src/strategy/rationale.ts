@@ -460,12 +460,23 @@ export function describeZoneSkip(decision: ZoneDecision, index: string): string 
   }
 }
 
-/** The rider's exit marks, "10:00, 10:30, 11:00 …" in words: "on the hour and half-hour". */
+/**
+ * When the rider's average-price exit is checked, in words: "on the hour and half-hour (also at
+ * 10:15 AM, 10:20 AM and 10:25 AM)".
+ */
 function riderMarksText(params: StrategyParams): string {
   const marks = [...params.rider.exitCheckMinutes].sort((left, right) => left - right);
-  return marks.length === 2 && marks[0] === 0 && marks[1] === 30
-    ? 'on the hour and half-hour'
-    : `at ${marks.map((minute) => `:${String(minute).padStart(2, '0')}`).join(' and ')} past each hour`;
+  const usual =
+    marks.length === 2 && marks[0] === 0 && marks[1] === 30
+      ? 'on the hour and half-hour'
+      : `at ${marks.map((minute) => `:${String(minute).padStart(2, '0')}`).join(' and ')} past each hour`;
+  const extra = params.rider.extraExitChecks.map((minute) => formatClockTime(minute));
+  if (extra.length === 0) {
+    return usual;
+  }
+  const last = extra[extra.length - 1];
+  const list = extra.length === 1 ? last : `${extra.slice(0, -1).join(', ')} and ${last}`;
+  return `${usual} (also at ${list})`;
 }
 
 /** "60% of its best gain": the share the rider's profit lock keeps. */

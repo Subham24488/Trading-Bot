@@ -13,8 +13,8 @@ import type { IndexReading } from './signals.js';
  * `emergencyStopPct` under the buy price, or the index reaching the option wall (`wallExit`, read
  * again at every 5-minute review), can sell it. After that it is sold at the first of: that wall, the option
  * `stopLossPct` under its buy price (raised by the profit lock once `lockFromInr` up), the future
- * closing on the wrong side of VWAP at a half-hour mark, or `squareOffMinute`. In the 45-session
- * replay of 2026-11-30 the bot held a trade in 41 of 82 rallies and kept 15% of their points;
+ * closing on the wrong side of VWAP at a half-hour mark or an extra check (`extraExitChecks`:
+ * 10:15, 10:20, 10:25), or `squareOffMinute`. In the 45-session replay of 2026-11-30 the bot held a trade in 41 of 82 rallies and kept 15% of their points;
  * with the rider, 50 and 29%.
  */
 
@@ -282,8 +282,8 @@ export function nearestToTargetPremium<T extends { ask: number | null }>(
 
 /**
  * Open rider trade, checked in order: stale position, square-off, the minimum hold (nothing else
- * is checked until it ends), then (at a half-hour mark after the buy) the future closing on the
- * wrong side of VWAP, except for a strong-day trade. The stop on the option price is the
+ * is checked until it ends), then (at a half-hour mark or an extra check after the buy) the future
+ * closing on the wrong side of VWAP, except for a strong-day trade. The stop on the option price is the
  * stop-loss order (`riderPremiumStop`, `riderEmergencyStop` during the hold), not here; the sale
  * at the option wall is `riderWallReached`.
  */
@@ -304,12 +304,16 @@ export function checkRiderExit(
   if (clock.minute >= rider.squareOffMinute) {
     return { action: 'EXIT', reason: 'square-off' };
   }
-  if (inRiderMinHold(input.position, input.now, params) || input.position.riderStrongDay) {
+  // The hold is counted in clock minutes here: the 10:15 review can start a few milliseconds short
+  // of 15 minutes after a 10:00 buy, and it must not miss its check.
+  const heldMinutes = clock.minute - entered.minute;
+  if (heldMinutes < rider.minHoldMinutes || input.position.riderStrongDay) {
     return { action: 'HOLD' };
   }
   const atMark =
-    rider.exitCheckMinutes.includes(clock.minute % 60) && clock.minute > entered.minute;
-  if (atMark && input.reading) {
+    rider.exitCheckMinutes.includes(clock.minute % 60) ||
+    rider.extraExitChecks.includes(clock.minute);
+  if (atMark && heldMinutes > 0 && input.reading) {
     const side = vwapSide(input.reading);
     if (side !== null && side !== input.position.side) {
       return { action: 'EXIT', reason: 'vwap-cross' };

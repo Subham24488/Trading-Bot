@@ -1916,12 +1916,12 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       at(entry * 0.9);
       vi.setSystemTime(ist('2026-10-21', '10:10'));
       await advisor.runDecisionCycle();
-      // Under VWAP between marks: still held.
+      // Under VWAP between checks: still held.
       setFuturesOverVwap(-5);
-      vi.setSystemTime(ist('2026-10-21', '10:15'));
+      vi.setSystemTime(ist('2026-10-21', '10:35'));
       await advisor.runDecisionCycle();
-      // The 10:30 mark under VWAP: sold, same tuuid.
-      vi.setSystemTime(ist('2026-10-21', '10:30'));
+      // The 11:00 mark under VWAP: sold, same tuuid.
+      vi.setSystemTime(ist('2026-10-21', '11:00'));
       await advisor.runDecisionCycle();
 
       const after = rows().slice(1);
@@ -1937,6 +1937,30 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       });
       expect(after[3]?.marketSnapshot.exit?.reason).toBe('vwap-cross');
       expect(after[3]?.rationale).toContain("the day's average traded price");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sells at 10:15 when the future has fallen under VWAP soon after the buy', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { advisor, buy, setFuturesOverVwap } = await riderBuy();
+      expect(buy?.rationale).toContain(
+        "futures close below the day's average price on the hour and half-hour (also at 10:15 AM, 10:20 AM and 10:25 AM)",
+      );
+      // Under VWAP at 10:10, inside the 15-minute hold: still held.
+      setFuturesOverVwap(-5);
+      vi.setSystemTime(ist('2026-10-21', '10:10'));
+      await advisor.runDecisionCycle();
+      vi.setSystemTime(ist('2026-10-21', '10:15'));
+      await advisor.runDecisionCycle();
+
+      const after = rows().slice(1);
+      expect(after.map((row) => row.action)).toEqual(['HOLD', 'EXIT']);
+      expect(after[1]).toMatchObject({ symbol: buy?.symbol, tuuid: buy?.tuuid });
+      expect(after[1]?.marketSnapshot.exit?.reason).toBe('vwap-cross');
+      expect(after[1]?.rationale).toContain('also at 10:15 AM, 10:20 AM and 10:25 AM');
     } finally {
       vi.useRealTimers();
     }

@@ -138,6 +138,11 @@ export type RiderParams = {
   skipWhenSignalsAgainst: boolean;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
+  /**
+   * Extra VWAP exit checks at these minutes of the day (IST), beside `exitCheckMinutes`. A turn
+   * soon after the 10:00 buy is then sold before 10:30. Not on a strong day. Empty turns them off.
+   */
+  extraExitChecks: readonly number[];
   /** Rider trades are sold at this minute (IST) at the latest. */
   squareOffMinute: number;
   maxTradesPerDay: number;
@@ -486,6 +491,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
     strongDayLots: 1,
     skipWhenSignalsAgainst: true,
     exitCheckMinutes: [0, 30],
+    // 69-session replay (2026-12-29, rider + bot): +₹107,768 against +₹105,780 without, drawdown
+    // −₹6,651 against −₹8,692; 7 rider trades sold earlier, all losers either way. Checks every 5
+    // minutes all day made +₹106,460, and over 12 years of calculated prices they added nothing.
+    extraExitChecks: [10 * 60 + 15, 10 * 60 + 20, 10 * 60 + 25],
     // 15:10: cash trading in F&O stocks moves to the closing auction at 15:15.
     squareOffMinute: 15 * 60 + 10,
     maxTradesPerDay: 1,

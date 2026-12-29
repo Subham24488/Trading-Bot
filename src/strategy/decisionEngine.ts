@@ -56,7 +56,7 @@ export const EXIT_REASONS = [
   'chart-stop',
   'profit-lock',
   'target-reached',
-  // VWAP rider (vwapRider.ts): the future closed on the wrong side of VWAP at a half-hour mark.
+  // VWAP rider (vwapRider.ts): the future was on the wrong side of VWAP at one of its checks.
   'vwap-cross',
   // Bot trades (analystLevelExit.ts): the index reached the analyst zone noted at the buy.
   'analyst-level',

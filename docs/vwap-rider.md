@@ -60,11 +60,16 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 - **Exits after the hold, first of:** the option wall above; the stop-loss order, 20% under the buy price until the option is ₹50 up,
   then at 60% of its best gain kept (`profit-lock`; the best price moves at the 5-minute reviews,
   the order is checked every 15 seconds, and a raised lock counts only for prices after the raise,
-  also after a restart); the future closing on the wrong side of VWAP at :00 or
-  :30 (`vwap-cross`, not on a strong day); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
+  also after a restart); the future being on the wrong side of VWAP at :00 or
+  :30, or at one of the extra checks below (`vwap-cross`, not on a strong day); 15:10. The lock is `rider.lockFromInr` / `rider.lockKeepFraction`;
   `lockFromInr: 0` turns it off. 50-session replay (2026-12-01, rider on): +₹82,348 with the lock
   against +₹80,995 without, 29 green and 16 red days against 25 and 20; locks from ₹30 cost
   ₹18,000–33,000 by selling the all-day runs early.
+- **Extra average-price checks** (2026-12-29): the same VWAP check also runs at 10:15, 10:20 and
+  10:25 (`rider.extraExitChecks`), so a turn soon after the 10:00 buy is sold before 10:30. Never on
+  a strong day. For this check the 15-minute hold is counted in clock minutes, so a 10:15 review that
+  starts a few milliseconds early still counts; the stops keep the exact time.
+  `extraExitChecks: []` turns them off. See [Extra checks: results](#extra-average-price-checks-results).
 - **Beside the bot:** one open trade at a time, as always. Rider trades do not count toward the
   bot's trade or loss limits or its day net. The bot's 10-minute cooldown never blocks the
   rider's 10:00 buy (live on 23 Dec: a bot trade was stopped out at 9:52 and the rider still
@@ -114,6 +119,21 @@ The moving wall helped in December (rider + bot +₹8,509 against +₹1,395) and
 (−₹15,352) and November (−₹18,336). The wall often moves nearer to the price, which sold the big
 runs early: 6 Nov (−₹14,465), 8 Oct (−₹4,748), 21 Oct (−₹4,188). Report:
 History/dec-analysis/RIDER-WALL-MOVING-2026-12-21.md.
+
+## Extra average-price checks: results
+
+Real option prices, 1 lot, after charges, 69 sessions, 16 Sep – 28 Dec (2026-12-29).
+
+|                                       | Rider + bot               | Max drawdown | Rider alone             |
+| ------------------------------------- | ------------------------- | ------------ | ----------------------- |
+| Without the extra checks              | +₹105,780 (78 of 152 won) | −₹8,692      | +₹95,662 (40 of 57 won) |
+| **Also at 10:15, 10:20, 10:25 (now)** | +₹107,768 (78 of 153 won) | −₹6,651      | +₹99,401 (40 of 57 won) |
+| Every 5 minutes all day               | +₹106,460 (78 of 154 won) | −₹6,651      | +₹94,623 (39 of 57 won) |
+
+Seven rider trades were sold earlier, all of them losers either way. Two days (4 Nov, 17 Dec) make
+the whole gain, so expect smaller losses on days that turn, not much extra profit. Over 12 years of
+calculated option prices the three checks were better in 10 of 12 yearly periods; checks all day
+added nothing. Report: History/dec-analysis/RIDER-THREE-EXTRA-CHECKS-2026-12-29.md.
 
 ## Paper trading and go/no-go
 
