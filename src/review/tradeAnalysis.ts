@@ -1,4 +1,5 @@
 import { istClock, minutesBetween } from '../strategy/clock.js';
+import { fixedStopInr } from '../strategy/contracts.js';
 import { floorExitReason, profitFloor, type TradeSetup } from '../strategy/decisionEngine.js';
 import { pctChange, type OptionSide } from '../strategy/indicators.js';
 import type { StrategyParams } from '../strategy/params.js';
@@ -122,11 +123,18 @@ export function indexPath(rows: readonly ReviewRow[], after: Date, index: string
 
 /**
  * Rough option price path: premium + delta × index move (time decay ignored), run through
- * the stop-loss (the fixed ₹ stop when set), the ₹ take-profit, the profit floor (₹ profit
+ * the stop-loss (the fixed stop when set), the ₹ take-profit, the profit floor (₹ profit
  * lock, break-even lock and stepped trailing stop), time stop and square-off rules.
  */
 export function simulateExitRules(
-  start: { premium: number; delta: number; side: OptionSide; spot: number; at: Date },
+  start: {
+    index: string;
+    premium: number;
+    delta: number;
+    side: OptionSide;
+    spot: number;
+    at: Date;
+  },
   path: readonly PathPoint[],
   params: StrategyParams,
 ): { pnlPct: number; bestPct: number; reason: string } | null {
@@ -134,8 +142,8 @@ export function simulateExitRules(
     return null;
   }
   const direction = start.side === 'CE' ? 1 : -1;
-  const fixedStopPct =
-    params.stopLossInr > 0 ? (params.stopLossInr / start.premium) * 100 : Infinity;
+  const stopInr = fixedStopInr(start, params);
+  const fixedStopPct = stopInr > 0 ? (stopInr / start.premium) * 100 : Infinity;
   const stopPct = Math.min(params.stopLossPct, fixedStopPct);
   const targetPct =
     params.takeProfitInr > 0 ? (params.takeProfitInr / start.premium) * 100 : Infinity;
@@ -414,6 +422,7 @@ function evaluateEpisode(
     leaning.premium !== null && spot !== undefined
       ? simulateExitRules(
           {
+            index: leaning.index,
             premium: leaning.premium,
             delta: leaning.delta ?? DEFAULT_DELTA,
             side: leaning.side,

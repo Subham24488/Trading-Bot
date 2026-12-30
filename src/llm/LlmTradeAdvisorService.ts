@@ -85,7 +85,7 @@ import type { UniverseBook } from '../universe/types.js';
 import type { MarketQuote } from '../broker/KiteBroker.js';
 import { LiveMarketFeed, type MarketView } from '../services/LiveMarketFeed.js';
 import type { SirenPlayer } from '../services/siren.js';
-import { optionName, type TerminalDecision } from '../services/terminalLog.js';
+import { optionName, type SkippedBuy, type TerminalDecision } from '../services/terminalLog.js';
 import {
   formatIstWallClock,
   istClock,
@@ -339,8 +339,8 @@ export class LlmTradeAdvisorService {
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
   /**
-   * The open trades, oldest first. While there is one, cycles only HOLD or EXIT it and never BUY,
-   * except for the rider's second trade (`rider.secondTrade`), which runs beside its first.
+   * The open trades, oldest first. While there is one the bot buys nothing. The rider is not held
+   * back by a bot trade, and its second trade (`rider.secondTrade`) runs beside its first.
    */
   private openTrades: OpenTrade[] = [];
   private includedSymbols: string[] = [];
@@ -1178,8 +1178,16 @@ export class LlmTradeAdvisorService {
       return 0;
     }
 
-    // Open trades are the only thing analysed until they are sold: their index alone, HOLD or EXIT.
-    const indexes = flat ? this.decisionIndexes : [...new Set(open.map((trade) => trade.index))];
+    // An open trade is reviewed on its own index, HOLD or EXIT. The rider buys beside bot trades,
+    // so until it has a trade open its indexes are read as well.
+    const riderOpen = open.some(isRiderTrade);
+    const riderMayBuy = this.params.rider.enabled && !riderOpen;
+    const indexes = [
+      ...new Set([
+        ...(flat || riderMayBuy ? this.decisionIndexes : []),
+        ...open.map((trade) => trade.index),
+      ]),
+    ];
     const view = await this.feed.load(indexes, now, {
       extraSymbols: open.map((trade) => trade.symbol),
       newsLookbackMinutes: this.params.newsLookbackMinutes,
@@ -1208,7 +1216,11 @@ export class LlmTradeAdvisorService {
     await this.forEachOpenTrade(async (trade) => {
       stored += await this.reviewOpenPosition(trade, view, readings, now);
     });
-    return stored + (await this.lookForSecondRiderTrade(view, readings, now));
+    // When the rider does not buy only the log says why: a SKIP row would mean that no trade is open.
+    const bought = riderOpen
+      ? await this.lookForSecondRiderTrade(view, readings, now)
+      : await this.lookForRiderTrade(view, readings, now);
+    return stored + (typeof bought === 'number' ? bought : 0);
   }
 
   private async lookForEntry(
@@ -1216,14 +1228,11 @@ export class LlmTradeAdvisorService {
     readings: IndexReading[],
     now: Date,
   ): Promise<number> {
-    const rows = await this.todayRows(now);
-    const riderNote =
-      (await this.lookForRiderEntry(view, readings, now, rows)) ??
-      (await this.lookForRiderReversal(view, readings, now));
+    const riderNote = await this.lookForRiderTrade(view, readings, now);
     if (typeof riderNote === 'number') {
       return riderNote;
     }
-    const day = summarizeDay(rows, now);
+    const day = summarizeDay(await this.todayRows(now), now);
     const entry = decideEntry({ now, readings, day, vixPct: view.backdrop.vixPct }, this.params);
     const waiting = this.waitingReversals.bot;
     await this.noteBotReversal(view, now);
@@ -1461,32 +1470,37 @@ export class LlmTradeAdvisorService {
   }
 
   /**
-   * Flat book: the VWAP rider (vwapRider.ts) gets the first look at its check time. Returns the
-   * rows stored for its BUY; when it does not buy, the bot's own entry check runs, and a string
-   * says why for the SKIP text (only when a turn level or the big stocks stopped it, else null).
+   * No rider trade open, whether the bot has one or not: the VWAP rider (vwapRider.ts) looks for its
+   * trade at the check time, then for the reversal it waits for. Returns the rows stored for its
+   * BUY; when it does not buy, a string says why for the SKIP text (only when a turn level or the
+   * big stocks stopped it, else null).
    */
-  private async lookForRiderEntry(
+  private async lookForRiderTrade(
     view: MarketView,
     readings: IndexReading[],
     now: Date,
-    rows: readonly DayRow[],
   ): Promise<number | string | null> {
+    // An open bot trade from before a restart may be in an index the loop was not started for.
+    const own = readings.filter((reading) => this.decisionIndexes.includes(reading.index));
     const decision = decideRiderEntry(
       {
         now,
-        readings,
-        flat: this.openTrades.length === 0,
-        riderTradesToday: riderTradesToday(rows, now),
+        readings: own,
+        riderTradeOpen: this.openTrades.some(isRiderTrade),
+        riderTradesToday: riderTradesToday(await this.todayRows(now), now),
       },
       this.params,
     );
-    return this.buyForRider(decision, view, readings, now);
+    return (
+      (await this.buyForRider(decision, view, own, now)) ??
+      (await this.lookForRiderReversal(view, own, now))
+    );
   }
 
   /**
-   * Flat book, after a rider trade was held back where NIFTY had turned before (`buyForRider`):
-   * once NIFTY has turned there again, the rider buys that side instead. One try for each trade held
-   * back, so the rider still makes two trades a day at most. Returns the rows stored, or null.
+   * After a rider trade was held back where NIFTY had turned before (`buyForRider`): once NIFTY has
+   * turned there again, the rider buys that side instead. One try for each trade held back, so the
+   * rider still makes two trades a day at most. Returns the rows stored, or null.
    */
   private async lookForRiderReversal(
     view: MarketView,
@@ -1520,14 +1534,14 @@ export class LlmTradeAdvisorService {
 
   /**
    * After the open trades were reviewed: the rider's second trade (`rider.secondTrade`), bought at
-   * its check time beside the first one if that is still open. Returns the rows stored. When it
-   * does not buy only the log says why: a SKIP row would mean that no trade is open.
+   * its check time beside the first one if that is still open. Returns the rows stored, or why it
+   * did not buy.
    */
   private async lookForSecondRiderTrade(
     view: MarketView,
     readings: IndexReading[],
     now: Date,
-  ): Promise<number> {
+  ): Promise<number | string | null> {
     const decision = decideSecondRiderEntry(
       {
         now,
@@ -1538,9 +1552,8 @@ export class LlmTradeAdvisorService {
       },
       this.params,
     );
-    const [firstTrade] = this.openTrades;
-    const stored = await this.buyForRider(decision, view, readings, now, firstTrade);
-    return typeof stored === 'number' ? stored : 0;
+    const firstTrade = this.openTrades.find(isRiderTrade);
+    return this.buyForRider(decision, view, readings, now, firstTrade);
   }
 
   /**
@@ -1733,7 +1746,11 @@ export class LlmTradeAdvisorService {
   private logDecision(
     action: TerminalDecision['action'],
     now: Date,
-    { trade, ...details }: Record<string, unknown> & { trade?: LoggedTrade },
+    {
+      trade,
+      skipped,
+      ...details
+    }: Record<string, unknown> & { trade?: LoggedTrade; skipped?: SkippedBuy },
   ): void {
     this.logger.info(
       {
@@ -1741,7 +1758,7 @@ export class LlmTradeAdvisorService {
         at: formatIstWallClock(now),
         ...(this.simulationId ? { simulationId: this.simulationId } : {}),
         ...details,
-        terminal: this.terminalDecision(action, now, trade),
+        terminal: { ...this.terminalDecision(action, now, trade), ...(skipped ? { skipped } : {}) },
       },
       `Stored rules-based ${action} without executing.`,
     );
@@ -2274,8 +2291,13 @@ export class LlmTradeAdvisorService {
     /** Reversal trade only, the rider's or the bot's: the turn it waited for. */
     reversal?: WaitingReversal;
   }): Promise<number> {
-    // Only the rider's second trade is bought beside another, and only beside its first one.
-    const other = this.openTrades.find((trade) => trade !== input.firstTrade);
+    const setup = input.setup ?? 'bot';
+    const rider = setup === 'vwap-rider';
+    // The bot buys only while nothing is open. A bot trade does not hold back the rider, but beside
+    // a trade of its own it buys only the second one, and only beside the first.
+    const other = this.openTrades.find(
+      (trade) => trade !== input.firstTrade && (!rider || isRiderTrade(trade)),
+    );
     if (other) {
       throw new Error(
         `A trade is already open (${other.symbol}, tuuid ${other.tuuid}); BUY refused.`,
@@ -2285,8 +2307,6 @@ export class LlmTradeAdvisorService {
     if (!candidate) {
       throw new Error('A BUY needs at least one contract that passed the checks.');
     }
-    const setup = input.setup ?? 'bot';
-    const rider = setup === 'vwap-rider';
     const riderParams =
       input.firstTrade || input.reversal?.second ? secondTradeParams(this.params) : this.params;
     const onlyOne = input.candidates.length === 1;
@@ -2567,13 +2587,16 @@ export class LlmTradeAdvisorService {
       },
     });
     this.applyDecisionState('SKIP');
+    const score = input.reading?.score ?? null;
     this.logDecision('SKIP', input.now, {
       symbol,
       blockedBy: input.blockedBy,
+      score,
       leaning: input.leaning
         ? `${input.leaning.index} ${input.leaning.side} (score ${input.leaning.score})`
         : null,
       wouldBuy: shadow?.symbol ?? null,
+      skipped: { blockedBy: input.blockedBy, score, wouldBuy: shadow?.option ?? null },
     });
     return stored;
   }
@@ -2747,7 +2770,14 @@ export class LlmTradeAdvisorService {
   private shadowContract(
     view: MarketView,
     leaning: Leaning,
-  ): { symbol: string; premium: number | null; delta: number | null; token: number } | null {
+  ): {
+    symbol: string;
+    /** Its name for the terminal. */
+    option: string;
+    premium: number | null;
+    delta: number | null;
+    token: number;
+  } | null {
     const data = view.indexes.find((item) => item.index === leaning.index);
     if (!data || data.spot === null) {
       return null;
@@ -2767,7 +2797,13 @@ export class LlmTradeAdvisorService {
     );
     const best = candidates[0];
     if (best) {
-      return { symbol: best.symbol, premium: best.ask, delta: best.delta, token: best.token };
+      return {
+        symbol: best.symbol,
+        option: optionName(best),
+        premium: best.ask,
+        delta: best.delta,
+        token: best.token,
+      };
     }
     const nearest = data.chain
       .filter((row) => row.side === leaning.side && row.ltp !== null)
@@ -2775,6 +2811,7 @@ export class LlmTradeAdvisorService {
     return nearest
       ? {
           symbol: nearest.symbol,
+          option: optionName(nearest),
           premium: nearest.ask ?? nearest.ltp,
           delta: null,
           token: nearest.token,

@@ -90,7 +90,7 @@ So the **bot watches the stop itself** and sends a SELL only when the stop is hi
    - Still not filled after another 10 s: it cancels the order and stores a SKIP "buy order not filled".
 3. It stores the BUY row at the **real average fill price**, with `executed: true` and the order id in the snapshot. The stops are worked out from the real fill:
    - rider: −18% from the buy;
-   - bot: buy − ₹10.
+   - bot: 28 NIFTY points by the option's delta under the buy, about ₹18 (₹10 until 2026-12-30).
 
 **Watching the stop (no order at Zerodha)**
 - **Every price tick:** while a real trade is open, the bot listens to that option on Kite's live price stream, reusing [KiteTickerStream](../src/broker/kite/KiteTickerStream.ts) in `full` mode, which carries the bid.
@@ -126,10 +126,10 @@ So the **bot watches the stop itself** and sends a SELL only when the stop is hi
 | `TRADING_MODE=paper` (now) | Everything paper, as today. |
 | `TRADING_MODE=live` + `LIVE_TRADING_ACKNOWLEDGEMENT=I_UNDERSTAND_LIVE_TRADING_RISKS` (existing) | Live mode allowed. |
 | `RIDER_LIVE=true` (existing) | Rider trades are real. As today, the rider stays off in live mode without it. |
-| `BOT_LIVE=true` (**new**) | Bot trades are real. `false`: bot trades stay paper records, so the rider sees the same blocking as in the backtest. |
+| `BOT_LIVE=true` (**new**) | Bot trades are real. `false`: bot trades stay paper records. They do not hold the rider back (since 2026-12-30). |
 | `LIVE_MAX_LOTS=1` (**new**) | Hard cap on lots per real buy, whatever the strategy settings say. |
 | `MAX_ORDER_NOTIONAL_INR` (existing, now 5,000) | Most one real buy may cost. Set it to **25,000** (1 rider lot ≈ ₹19,500). |
-| `MAX_DAILY_LOSS_INR=5000` (**new**) | No new real buys once today's real trades (rider + bot) are down this much. Backtest worst day: −₹4,236. |
+| `MAX_DAILY_LOSS_INR=5000` (**new**) | No new real buys once today's real trades (rider + bot) are down this much. Backtest worst day: −₹6,283 (22 Oct, with the rules of 2026-12-30). |
 | `DAILY_ORDER_CUTOFF_HOUR=14` (existing) | No real BUY from 14:00. |
 
 Both real: `TRADING_MODE=live`, acknowledgement set, `RIDER_LIVE=true`, `BOT_LIVE=true`.
@@ -142,7 +142,9 @@ All must pass, otherwise a SKIP is stored with the reason.
 - **Size:** lots ≤ `LIVE_MAX_LOTS`, and price × units ≤ `MAX_ORDER_NOTIONAL_INR`.
 - **Cash:** Zerodha's available cash (Kite margins) ≥ the cost plus charges.
 - **Daily loss:** today's real net is still above −`MAX_DAILY_LOSS_INR`.
-- **One trade at a time:** no bot-tagged open position at Zerodha.
+- **One trade at a time:** no bot-tagged open position at Zerodha. **To decide before building:** on paper
+  the rider now buys beside open trades, its 12:00 trade beside its first and both beside a bot trade
+  (2026-12-30). Up to three can be open at once, about ₹52,000.
 - **Price stream:** the live price stream is connected, since it is what watches the stop.
 
 Live loop start: the bot checks the Kite login (profile), reads cash and connects the price stream. If the login fails, live mode refuses to start with a clear message.

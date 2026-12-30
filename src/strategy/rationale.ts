@@ -2,7 +2,7 @@ import { estimateOptionsRoundTripCost } from '../llm/optionTradeCosts.js';
 import { levelSellSpot, type LevelTarget } from './analystLevelExit.js';
 import type { LevelKind } from './chart.js';
 import { formatClockTime, formatIstTime, minutesBetween } from './clock.js';
-import type { ContractCandidate, ContractPlan } from './contracts.js';
+import { fixedStopInr, type ContractCandidate, type ContractPlan } from './contracts.js';
 import {
   isRiderTrade,
   riderLockPrice,
@@ -240,8 +240,7 @@ function lockedAtText(entryPrice: number, level: number): string {
 
 /** Stop, target and profit lock of a BUY made from a chart plan. */
 function planText(input: {
-  index: string;
-  side: OptionSide;
+  candidate: ContractCandidate;
   plan: ContractPlan;
   targetKind: LevelKind;
   rewardToRisk: number;
@@ -249,26 +248,27 @@ function planText(input: {
   /** The level a trend-day breakout broke, when the stop sits just beyond it. */
   brokenLevelName?: string;
 }): string {
-  const { plan, params } = input;
-  const up = input.side === 'CE';
+  const { candidate, plan, params } = input;
+  const up = candidate.side === 'CE';
   const target =
     input.targetKind === 'projection'
       ? `Nothing on the chart stands in the way up to ${wholeNumber.format(plan.targetSpot)} (${LEVEL_TEXT.projection})`
       : `Next level: ${wholeNumber.format(plan.targetSpot)} (${LEVEL_TEXT[input.targetKind]})`;
   const indexStop =
-    `${input.index} ${up ? 'falls below' : 'rises above'} ${wholeNumber.format(plan.stopSpot)} ` +
+    `${candidate.index} ${up ? 'falls below' : 'rises above'} ${wholeNumber.format(plan.stopSpot)} ` +
     (input.brokenLevelName
       ? `(just ${up ? 'under' : 'over'} ${input.brokenLevelName}, the level it broke)`
       : `(${up ? 'under the low' : 'over the high'} of the last two 5-minute candles)`);
   const loss = `a planned loss of about ${formatInr(plan.maxLossInr)} on 1 lot after charges`;
-  const stop =
-    params.stopLossInr > 0
-      ? `Plan: a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)} (₹${params.stopLossInr} below the buy price), ` +
-        `${loss}, or we sell earlier if ${indexStop}. `
-      : `Plan: sell if ${indexStop}; a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)}, ${loss}. `;
+  const fixedStop = fixedStopInr(candidate, params) > 0;
+  const stopPoints = Math.round((candidate.ask - plan.premiumStop) / candidate.delta);
+  const stop = fixedStop
+    ? `Plan: a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)} ` +
+      `(about ${stopPoints} ${candidate.index} points away), ${loss}, or we sell earlier if ${indexStop}. `
+    : `Plan: sell if ${indexStop}; a stop-loss order sells if the option trades at ${formatInr(plan.premiumStop)}, ${loss}. `;
   const room =
     `${target}, ${Math.round(plan.rewardPoints)} points away, worth about ${formatInr(plan.rewardPerUnit)} ` +
-    `on this option${params.stopLossInr > 0 ? '' : ` (${input.rewardToRisk.toFixed(1)}× the risk)`}. `;
+    `on this option${fixedStop ? '' : ` (${input.rewardToRisk.toFixed(1)}× the risk)`}. `;
   const lock =
     `${formatInr(plan.lockPrice)} (₹${params.profitLockInr} above the buy price), the exit moves up to ` +
     formatInr(plan.lockPrice);
@@ -366,8 +366,7 @@ export function describeBuy(input: {
             chartText(input.reading, candidate.side, params)) +
         `${pick} ` +
         planText({
-          index: candidate.index,
-          side: candidate.side,
+          candidate,
           plan: candidate.plan,
           targetKind: chartPlan.targetKind,
           rewardToRisk: chartPlan.rewardToRisk,

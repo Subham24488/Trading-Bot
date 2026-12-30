@@ -6,9 +6,9 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
 
 ## Rules
 
-- **When:** the 10:00 IST cycle (one that runs up to 4 minutes late still counts), only while no
-  trade is open, one trade a day. It gets the first look; when it does not buy, the bot's own entry
-  check runs as usual. A second trade can follow at 12:00, see below.
+- **When:** the 10:00 IST cycle (one that runs up to 4 minutes late still counts), also while a bot
+  trade is open, one trade a day. With no trade open it gets the first look; when it does not buy,
+  the bot's own entry check runs as usual. A second trade can follow at 12:00, see below.
 - **Second trade at 12:00** (2026-12-29, `rider.secondTrade`): bought only while the 10:00 trade is
   still open, and only in its direction (a call beside a call, a put beside a put).
   - **Order:** at the 12:00 cycle (up to 4 minutes late still counts) the 10:00 trade is reviewed
@@ -52,7 +52,7 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
     on the first trading day of a month there are none, and the rider trades as without this rule.
   - **Reversal trade:** after a block the rider waits up to 2 hours. Once NIFTY has moved 50 points
     the other way it buys that side: a put after a held-back call, a call after a held-back put.
-    It looks at every cycle (every 5 minutes), only while no trade is open, and tries once per
+    It looks at every cycle (every 5 minutes), only while no rider trade is open, and tries once per
     block, so there are still at most two rider trades a day. The option is the one the held-back
     trade would have looked for (nearest ₹300, or ₹200 after a 12:00 block), and all exits below
     apply. The signals, the big stocks and these levels are not checked for it.
@@ -84,8 +84,8 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   passes the price, spread, open-interest and IV checks
   (`buildCandidates` with `rankBy: 'premium'`); no delta band, fee target or chart plan.
   Since 2026-12-09 the bot also buys the option nearest ₹300 (`botTargetPremium`), but keeps
-  its fee target, profit-lock room check and ₹10 stop; `botTargetPremium: null` goes back to
-  the strike closest to delta 0.40.
+  its fee target, profit-lock room check and own stop ([28 NIFTY points](zone-reversal.md#the-bots-stop-loss));
+  `botTargetPremium: null` goes back to the strike closest to delta 0.40.
 - **Option wall** (stop-loss instead of a sale since 2026-12-29): the option wall is the strike
   with the most open interest: the call wall for a call, the put wall for a put. At each 5-minute
   review with NIFTY within 0.15% of that strike (`rider.wallExit.nearPct`), or past it, the
@@ -132,11 +132,20 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   minutes, so a 10:15 review that starts a few milliseconds early still counts; the stops keep the
   exact time.
   `extraExitChecks: []` turns them off. See [Extra checks: results](#extra-average-price-checks-results).
-- **Beside the bot:** the bot and the rider never hold trades at the same time; only the rider's own
-  second trade is bought beside an open one. Rider trades do not count toward the bot's trade or
-  loss limits or its day net. The bot's 10-minute cooldown never blocks the
-  rider's 10:00 buy (live on 23 Dec: a bot trade was stopped out at 9:52 and the rider still
-  bought at 10:00); a rider sale does start the bot's cooldown.
+- **Beside the bot** (2026-12-30): an open bot trade never holds back the rider. Its 10:00, 12:00 and
+  reversal trades are all bought beside it, each with its own trade id and exits, even in the same
+  option.
+  - **How many at once:** up to three trades (one bot, two rider), about ₹52,000 at 1 lot each. A
+    call and a put can be open together. In the 65 recorded days that never happened, and three
+    trades were open at once on one day only.
+  - **The other way round** nothing changed: the bot buys nothing while a rider trade is open.
+  - **No SKIP:** one is stored only while no trade is open. When the rider does not buy beside a bot
+    trade, only the full log (`LOG_LEVEL=debug`) says why.
+  - **Limits:** rider trades do not count toward the bot's trade or loss limits or its day net. The
+    bot's 10-minute cooldown never blocks the rider's 10:00 buy (live on 23 Dec: a bot trade was
+    stopped out at 9:52 and the rider still bought at 10:00); a rider sale does start the bot's
+    cooldown.
+  - **Results:** see [Beside the bot: results](#beside-the-bot-results).
 - **Records:** `setup: 'vwap-rider'` on the BUY and position snapshots, so a restart keeps the
   rider's rules; rationales say "the day's average traded price" instead of "VWAP".
 
@@ -293,6 +302,25 @@ Real option prices, 1 lot per trade, after charges (2026-12-30).
 
 Reports: History/dec-analysis/RIDER-ZONE-RULE-SAME-MONTH-DEC-2026-12-30.md and
 RIDER-ZONE-REVERSAL-TRADE-DEC-2026-12-30.md.
+
+## Beside the bot: results
+
+1 lot per trade, after charges, 65 trading days, 16 Sep – 29 Dec (2026-12-30), with the bot's stop at
+28 NIFTY points in both rows. September and October are on calculated prices of the weekly options,
+because the options recorded then were weeks from expiry; since November the prices are real.
+
+|                                  | Rider + bot                | Max drawdown | Since November            |
+| -------------------------------- | -------------------------- | ------------ | ------------------------- |
+| Rider waited for the bot's trade | +₹139,612 (95 of 170 won)  | −₹6,463      | +₹101,716 (55 of 98 won)  |
+| **Bought beside it (now)**       | +₹143,987 (100 of 178 won) | −₹9,554      | +₹104,270 (57 of 101 won) |
+
+- **What changed:** 13 more rider trades, 7 won, +₹4,807 together. The rider now makes exactly the
+  trades it makes with the bot off. The bot made 9 trades fewer and 4 others, about even.
+- **About even, really:** 5 of the 10 changed days were better and 5 worse, and 10 December alone is
+  ₹6,704 of the gain. The deeper drawdown is 12 and 16 November: two calls that lost ₹3,500 each,
+  which an open bot trade used to prevent.
+
+Report: History/dec-analysis/BOT-STOP-28-POINTS-AND-RIDER-BESIDE-BOT-2026-12-30.md.
 
 ## Paper trading and go/no-go
 

@@ -102,14 +102,27 @@ function formatRupees(value: number): string {
 }
 
 /**
+ * ₹ per unit from the buy price down to the bot's fixed stop: `stopLossNiftyPoints` by the option's
+ * delta for a NIFTY option, otherwise `stopLossInr`. 0: no fixed stop, the chart stop is used.
+ */
+export function fixedStopInr(
+  option: { index: string; delta: number },
+  params: StrategyParams,
+): number {
+  return option.index === 'NIFTY' && params.stopLossNiftyPoints > 0
+    ? params.stopLossNiftyPoints * option.delta
+    : params.stopLossInr;
+}
+
+/**
  * The ₹ room check and the loss limit for one contract. The move the ₹ take-profit (or the ₹
  * profit lock without one) needs must be of normal size, and outside pullback mode the option
- * must also be able to gain it before the next level. The stop is fixed at `stopLossInr` below
- * the buy price; with `stopLossInr` 0 it comes from the chart stop and must stay within
+ * must also be able to gain it before the next level. The stop is fixed at `fixedStopInr` below
+ * the buy price; without one it comes from the chart stop and must stay within
  * `maxRiskPerUnitInr`.
  */
 function planContract(
-  row: { ask: number; bid: number; lotSize: number },
+  row: { index: IndexOptionName; ask: number; bid: number; lotSize: number },
   delta: number,
   plan: TradePlanInput,
   params: StrategyParams,
@@ -136,8 +149,9 @@ function planContract(
         `${params.chart.maxTargetAtr} normal 5-minute swings`,
     };
   }
-  const fixedStop = params.stopLossInr > 0;
-  const riskPerUnit = fixedStop ? params.stopLossInr : delta * plan.riskPoints + spread;
+  const stopInr = fixedStopInr({ index: row.index, delta }, params);
+  const fixedStop = stopInr > 0;
+  const riskPerUnit = fixedStop ? stopInr : delta * plan.riskPoints + spread;
   if (!fixedStop && riskPerUnit > params.maxRiskPerUnitInr) {
     return {
       code: 'risk-too-wide',
@@ -311,7 +325,7 @@ export function buildCandidates(
     let plan: ContractPlan | null = null;
     if (input.plan && !byPremium) {
       const checked = planContract(
-        { ask: row.ask, bid: row.bid, lotSize: row.lotSize },
+        { index: row.index, ask: row.ask, bid: row.bid, lotSize: row.lotSize },
         greeks.absDelta,
         input.plan,
         params,

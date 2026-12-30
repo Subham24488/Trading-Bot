@@ -1768,17 +1768,17 @@ describe('plain-English rationale', () => {
     }
   });
 
-  it('states the ₹10 stop, the stop moving to the buy price at +₹10 and the 15-minute trend on a BUY with the defaults', () => {
+  it('states the 28-point stop, the stop moving to the buy price at +₹10 and the 15-minute trend on a BUY with the defaults', () => {
     const plan = {
       stopSpot: 24_983.4,
       targetSpot: 25_060,
       riskPoints: 16.6,
       rewardPoints: 60,
       rewardPerUnit: 30.8,
-      riskPerUnit: 10,
-      premiumStop: 110.2,
+      riskPerUnit: 14.56,
+      premiumStop: 105.65,
       lockPrice: 130.2,
-      maxLossInr: 721.4,
+      maxLossInr: 1_017.2,
       lockedProfitInr: -53.8,
       targetPrice: null,
       targetProfitInr: null,
@@ -1795,7 +1795,7 @@ describe('plain-English rationale', () => {
     expect(buy.length).toBeLessThanOrEqual(1200);
     expect(buy.endsWith('…')).toBe(false);
     expect(buy).toContain(
-      'Plan: a stop-loss order sells if the option trades at ₹110.20 (₹10 below the buy price), a planned loss of about ₹721.40 on 1 lot after charges, or we sell earlier if NIFTY falls below 24,983',
+      'Plan: a stop-loss order sells if the option trades at ₹105.65 (about 28 NIFTY points away), a planned loss of about ₹1,017.20 on 1 lot after charges, or we sell earlier if NIFTY falls below 24,983',
     );
     expect(buy).toContain(
       'Once it reaches ₹130.20 (₹10 above the buy price), the stop-loss order moves up to the buy price, ₹120.20 (about −₹53.80 after charges), then ₹5 higher for every further ₹5 gain; it is never sold at a target.',
@@ -1815,13 +1815,13 @@ describe('plain-English rationale', () => {
       'Chart: the 15-minute trend is up and NIFTY came back to its average price; the last 5-minute candles show a strong up candle',
     );
     const hold = describeHold({
-      position: { ...position, peakPrice: 125, stopSpot: 24_983.4, premiumStop: 110.2 },
+      position: { ...position, peakPrice: 125, stopSpot: 24_983.4, premiumStop: 105.65 },
       price: 124,
       netPnlInr: 180,
       reading: null,
       params: current,
     });
-    expect(hold).toContain('the stop-loss order sells if the option trades at ₹110.20');
+    expect(hold).toContain('the stop-loss order sells if the option trades at ₹105.65');
     expect(buy).toContain(
       'It was the option priced nearest ₹300.00 of the 3 that passed our checks.',
     );

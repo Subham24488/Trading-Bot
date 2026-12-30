@@ -424,7 +424,7 @@ const llmDecisionLoopStatusSchema = {
     tuuid: {
       type: ['string', 'null'],
       description:
-        'Trade id of the open trade (the first one while the rider holds two); null when flat.',
+        'Trade id of the open trade (the oldest one while there are several); null when flat.',
     },
   },
 };

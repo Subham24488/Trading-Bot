@@ -244,7 +244,14 @@ describe('buildSkipEpisodes', () => {
 });
 
 describe('simulateExitRules', () => {
-  const start = { premium: 100, delta: 0.5, side: 'CE' as const, spot: 25_000, at: ist('10:00') };
+  const start = {
+    index: 'NIFTY',
+    premium: 100,
+    delta: 0.5,
+    side: 'CE' as const,
+    spot: 25_000,
+    at: ist('10:00'),
+  };
   const path = (moves: Array<[string, number]>) =>
     moves.map(([time, spot]) => ({ at: ist(time), spot }));
 
@@ -288,12 +295,19 @@ describe('simulateExitRules', () => {
   });
 });
 
-describe('simulateExitRules with the fixed ₹10 stop and the ₹10-step profit ratchet', () => {
-  const start = { premium: 150, delta: 0.5, side: 'CE' as const, spot: 25_000, at: ist('10:00') };
+describe('simulateExitRules with the fixed stop of 28 NIFTY points and the ₹10-step profit ratchet', () => {
+  const start = {
+    index: 'NIFTY',
+    premium: 150,
+    delta: 0.5,
+    side: 'CE' as const,
+    spot: 25_000,
+    at: ist('10:00'),
+  };
   const path = (moves: Array<[string, number]>) =>
     moves.map(([time, spot]) => ({ at: ist(time), spot }));
 
-  it('moves the stop to the buy price at +₹10, then ₹5 higher per ₹5, and sells at −₹10, whatever the percentage', () => {
+  it('moves the stop to the buy price at +₹10, then ₹5 higher per ₹5, and sells 28 points down, whatever the percentage', () => {
     // Index +22 points: about ₹11 up, so the stop is at the buy price; back to −₹1: sold there.
     const atBuyPrice = simulateExitRules(
       start,
@@ -325,13 +339,15 @@ describe('simulateExitRules with the fixed ₹10 stop and the ₹10-step profit 
     );
     expect(locked).toMatchObject({ reason: 'profit-lock' });
     expect(locked?.bestPct).toBeCloseTo(14, 1);
-    // Index −20 points: ₹10 down, −6.7%, well inside the −20% limit but at the ₹10 stop.
-    expect(simulateExitRules(start, path([['10:05', 24_980]]), DEFAULT_STRATEGY)).toMatchObject({
-      reason: 'stop-loss',
-    });
-    expect(simulateExitRules(start, path([['10:05', 24_980]]), params)).toMatchObject({
-      reason: 'end-of-day data',
-    });
+    // NIFTY −28 points: ₹14 down, −9.3%, well inside the −20% limit but at the stop.
+    const reasonAt = (spot: number, rules = DEFAULT_STRATEGY, index = 'NIFTY') =>
+      simulateExitRules({ ...start, index }, path([['10:05', spot]]), rules)?.reason;
+    expect(reasonAt(24_972)).toBe('stop-loss');
+    expect(reasonAt(24_973)).toBe('end-of-day data');
+    expect(reasonAt(24_972, params)).toBe('end-of-day data');
+    // ₹10 down at −20 points: the stop with the points off, and for another index.
+    expect(reasonAt(24_980, { ...DEFAULT_STRATEGY, stopLossNiftyPoints: 0 })).toBe('stop-loss');
+    expect(reasonAt(24_980, DEFAULT_STRATEGY, 'BANKNIFTY')).toBe('stop-loss');
   });
 });
 

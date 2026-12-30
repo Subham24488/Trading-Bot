@@ -57,8 +57,37 @@ describe('decisionLine', () => {
     );
   });
 
-  it('keeps a skip short', () => {
-    expect(decisionLine(skip, false)).toBe('SKIP - No option bought');
+  it('says on a skip what blocked the buy, the score and the option it would have bought', () => {
+    const skipped = {
+      blockedBy: ['cooldown', 'chasing'],
+      score: -5,
+      wouldBuy: 'NIFTY 29 DEC 25700 PE',
+    };
+    expect(decisionLine({ ...skip, skipped }, false)).toBe(
+      'SKIP - No option bought - Blocked by cooldown, chasing - Score −5 - Would buy NIFTY 29 DEC 25700 PE',
+    );
+    expect(decisionLine({ ...skip, skipped: { ...skipped, score: 3 } }, false)).toContain(
+      ' - Score +3 - ',
+    );
+    expect(decisionLine({ ...skip, skipped }, true)).toBe(
+      [
+        color(CYAN, 'SKIP'),
+        color(WHITE, 'No option bought'),
+        color(YELLOW, 'Blocked by cooldown, chasing'),
+        'Score −5',
+        color(WHITE, 'Would buy NIFTY 29 DEC 25700 PE'),
+      ].join(' - '),
+    );
+  });
+
+  it('says none on a skip where there is no score or no side to buy', () => {
+    const skipped = { blockedBy: ['data-missing'], score: null, wouldBuy: null };
+    expect(decisionLine({ ...skip, skipped }, false)).toBe(
+      'SKIP - No option bought - Blocked by data-missing - Score none - Would buy none',
+    );
+    expect(decisionLine({ ...skip, skipped: { ...skipped, score: 0 } }, false)).toContain(
+      ' - Score 0 - ',
+    );
   });
 
   it('marks a decision of a replayed day', () => {

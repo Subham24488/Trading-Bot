@@ -759,9 +759,8 @@ describe('LlmTradeAdvisorService safety', () => {
       expect(plan?.lockPrice).toBeCloseTo(ask + 10, 2);
       // No target sell: the lock ratchets up instead.
       expect(plan?.targetPrice).toBeNull();
-      // The fixed ₹10 stop, on the ₹0.05 tick.
-      expect(ask - (plan?.premiumStop ?? 0)).toBeLessThanOrEqual(10 + 1e-9);
-      expect(ask - (plan?.premiumStop ?? 0)).toBeGreaterThan(9.95 - 1e-9);
+      // The fixed stop: what 28 NIFTY points cost this option (it moves 0.43 with NIFTY).
+      expect(ask - (plan?.premiumStop ?? 0)).toBeCloseTo(28 * 0.43, 0);
       expect(plan?.premiumStop).toBeLessThan(ask);
       expect(plan?.premiumStop).toBeGreaterThanOrEqual(ask - 15);
       expect(plan?.maxLossInr).toBeLessThan(15 * 65 + 100);
@@ -1562,7 +1561,7 @@ describe("LlmTradeAdvisorService bot's option nearest ₹300 (2026-12-09)", () =
     findMany.mockReset().mockResolvedValue([]);
   });
 
-  it('buys the call priced nearest ₹300 with the usual ₹10 stop, and says so', async () => {
+  it('buys the call priced nearest ₹300, its stop 28 NIFTY points away, and says so', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date(ist('2026-10-21', '10:30').getTime() + 20_000));
@@ -1580,8 +1579,8 @@ describe("LlmTradeAdvisorService bot's option nearest ₹300 (2026-12-09)", () =
       expect(stored.marketSnapshot.entry.pickerNote).toMatch(/the ask nearest ₹300\.$/);
       expect(stored.rationale).toContain('It was the option priced nearest ₹300.00 of the');
       expect(stored.rationale).toContain('Bought 1 lot (65 units) of NIFTY 24,800 Call');
-      expect(ask - stored.marketSnapshot.entry.plan.premiumStop).toBeLessThanOrEqual(10 + 1e-9);
-      expect(ask - stored.marketSnapshot.entry.plan.premiumStop).toBeGreaterThan(9.95 - 1e-9);
+      expect(stored.rationale).toContain('at ₹271.75 (about 28 NIFTY points away), a planned loss');
+      expect(stored.marketSnapshot.entry.plan.premiumStop).toBeCloseTo(ask - 20.31, 2);
       expect(stored.rationale.length).toBeLessThanOrEqual(1200);
     } finally {
       vi.useRealTimers();
@@ -1828,7 +1827,7 @@ describe('LlmTradeAdvisorService reversal trades of the bot (2026-12-30)', () =>
     return { ...scenario, check };
   }
 
-  it('buys the put once NIFTY has fallen 50 points from there, with its own ₹10 stop', async () => {
+  it('buys the put once NIFTY has fallen 50 points from there, with its own 28-point stop', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { check } = await startAt('09:40');
@@ -1849,7 +1848,8 @@ describe('LlmTradeAdvisorService reversal trades of the bot (2026-12-30)', () =>
       const entry = Number(put?.buyPrice);
       const gaps = put!.marketSnapshot.entry!.candidates.map((item) => Math.abs(item.ask - 300));
       expect(Math.abs(entry - 300)).toBe(Math.min(...gaps));
-      expect(put?.marketSnapshot.position?.premiumStop).toBeCloseTo(entry - 10, 2);
+      expect(put?.rationale).toContain('(about 28 NIFTY points away)');
+      expect(put?.marketSnapshot.position?.premiumStop).toBeCloseTo(entry - 22, 0);
       expect(put?.rationale).toContain(
         'Why: NIFTY stood at 25,000 at 9:40 AM, near 2 levels where it already turned down this ' +
           'month (24,990 and 25,010), and has fallen at least 50 points since, so we bet on that turn.',
@@ -3166,6 +3166,33 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     }
   });
 
+  it('logs for the terminal why nothing was bought, the score and the option it would have bought', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(ist('2026-10-21', '11:05'));
+      const { advisor, logger } = await optionsAdvisorScenario();
+      await advisor.runDecisionCycle();
+      const [skip] = rows();
+      const stored = skip?.marketSnapshot as unknown as {
+        blockedBy: string[];
+        leaning: { symbol: string; score: number };
+      };
+      const why = { blockedBy: ['entry-window'], score: 5 };
+      expect(skip?.action).toBe('SKIP');
+      expect(stored.blockedBy).toEqual(why.blockedBy);
+      expect(stored.leaning).toMatchObject({ score: why.score, symbol: 'NIFTY26OCT25100CE' });
+      const [logged] = logger.info.mock.calls.at(-1) ?? [];
+      expect(logged).toMatchObject({ ...why, wouldBuy: 'NIFTY26OCT25100CE' });
+      expect(logged?.terminal).toMatchObject({
+        action: 'SKIP',
+        option: null,
+        skipped: { ...why, wouldBuy: 'NIFTY 27 OCT 25100 CE' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe('second trade at 12:00, while the first is open', () => {
     const after = (hhmm: string) => new Date(ist('2026-10-21', hhmm).getTime() + 20_000);
     /** The 10:00 buy, still open and ₹20 up at the 12:00 cycle, which has just run. */
@@ -3400,6 +3427,202 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
     });
   });
 
+  describe('beside an open bot trade (2026-12-30)', () => {
+    const after = (hhmm: string) => new Date(ist('2026-10-21', hhmm).getTime() + 20_000);
+    /** The bot's own call, bought at 9:50 and still open, and the 10:00 cycle, which has just run. */
+    async function atTen(
+      options: {
+        params?: StrategyParams;
+        siren?: { play: (kind: 'BUY' | 'EXIT') => Promise<number> };
+        /** The bot's option price at 10:00, from its buy price. */
+        moved?: number;
+        candles?: ReturnType<typeof niftyTurned>;
+      } = {},
+    ) {
+      vi.setSystemTime(after('09:50'));
+      const scenario = await optionsAdvisorScenario({
+        params: options.params ?? riderOn,
+        ...(options.siren ? { siren: options.siren } : {}),
+      });
+      scenario.setNiftyOpen(25_050);
+      if (options.candles) {
+        scenario.getMinuteCandles.mockImplementation(options.candles);
+      }
+      await scenario.advisor.startDecisionLoop(['NIFTY']);
+      scenario.advisor.stop();
+      const bot = rows()[0];
+      expect(bot).toMatchObject({ action: 'BUY', marketSnapshot: { entry: { setup: 'bot' } } });
+      const entry = Number(bot?.buyPrice);
+      const at = (price: number) =>
+        scenario.setOptionPriceFactor((price - 0.1) / scenario.optionPrice(bot?.symbol as string));
+      at(entry + (options.moved ?? 0));
+      const cycle = async (hhmm: string) => {
+        const before = rows().length;
+        vi.setSystemTime(after(hhmm));
+        await scenario.advisor.runDecisionCycle();
+        return rows().slice(before);
+      };
+      const ten = await cycle('10:00');
+      const rider = ten.find((row) => row.action === 'BUY');
+      return { ...scenario, bot, entry, at, cycle, ten, rider };
+    }
+    const actions = (list: RiderRow[]) => list.map((row) => [row.action, row.tuuid]);
+
+    it('buys at 10:00 all the same, even the same option, and each is sold on its own', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const siren = { play: vi.fn().mockResolvedValue(3) };
+        const { advisor, bot, rider, entry, at, cycle, ten } = await atTen({ siren });
+        expect(actions(ten)).toEqual([
+          ['HOLD', bot?.tuuid],
+          ['BUY', rider?.tuuid],
+        ]);
+        expect(rider?.marketSnapshot.entry?.setup).toBe('vwap-rider');
+        expect(rider?.symbol).toBe(bot?.symbol);
+        expect(rider?.tuuid).toMatch(UUID);
+        expect(rider?.tuuid).not.toBe(bot?.tuuid);
+        // 28 NIFTY points for the bot (about ₹20 on this option), 18% for the rider.
+        expect(bot?.marketSnapshot.position?.premiumStop).toBeCloseTo(entry - 20.31, 1);
+        expect(rider?.marketSnapshot.position?.premiumStop).toBeCloseTo(entry * 0.82, 0);
+
+        // Under the bot's stop only: the rider's trade goes on, and the bot buys nothing beside it.
+        at(entry - 25);
+        const five = await cycle('10:05');
+        expect(actions(five)).toEqual([
+          ['EXIT', bot?.tuuid],
+          ['HOLD', rider?.tuuid],
+        ]);
+        expect(five[0]?.marketSnapshot.exit?.reason).toBe('stop-loss');
+        expect(advisor.getDecisionLoopStatus().tuuid).toBe(rider?.tuuid);
+        at(entry);
+        for (const hhmm of ['10:20', '10:40']) {
+          expect(actions(await cycle(hhmm))).toEqual([['HOLD', rider?.tuuid]]);
+        }
+        expect(siren.play.mock.calls).toEqual([['BUY'], ['BUY'], ['EXIT']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('buys at 10:00 when that same review sells the bot trade', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const { bot, rider, ten } = await atTen({ moved: -25 });
+        expect(actions(ten)).toEqual([
+          ['EXIT', bot?.tuuid],
+          ['BUY', rider?.tuuid],
+        ]);
+        expect(rider?.marketSnapshot.entry?.setup).toBe('vwap-rider');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('buys its second trade at 12:00 too, so three can be open', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // ₹20 up: the bot's profit lock is on, so its trade is open until the price falls back.
+        const { bot, rider, entry, at, cycle } = await atTen();
+        at(entry + 20);
+        expect(actions(await cycle('10:05'))).toEqual([
+          ['HOLD', bot?.tuuid],
+          ['HOLD', rider?.tuuid],
+        ]);
+        const noon = await cycle('12:00');
+        const second = noon.at(-1);
+        expect(actions(noon)).toEqual([
+          ['HOLD', bot?.tuuid],
+          ['HOLD', rider?.tuuid],
+          ['BUY', second?.tuuid],
+        ]);
+        expect(new Set([bot?.tuuid, rider?.tuuid, second?.tuuid]).size).toBe(3);
+        expect(second?.rationale).toContain('beside the open 10:00 AM trade');
+        expect(second?.rationale).toContain('the option priced nearest ₹200.00');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('is still held back where NIFTY turned before, without a SKIP, and buys the turn', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const { bot, ten, cycle, logger, setNiftySpot } = await atTen({
+          candles: niftyTurned({ down: [24_990, 25_010] }),
+        });
+        // A SKIP is stored only while no trade is open, so the log alone says why.
+        expect(actions(ten)).toEqual([['HOLD', bot?.tuuid]]);
+        expect(logger.info).toHaveBeenCalledWith(
+          { reason: 'turn-level', index: 'NIFTY', side: 'CE', turns: [24_990, 25_010] },
+          'VWAP rider: no trade.',
+        );
+        // The fall that sells the bot's call is the turn: the put is bought in the same review.
+        setNiftySpot(24_950);
+        const five = await cycle('10:05');
+        expect(actions(five)).toEqual([
+          ['EXIT', bot?.tuuid],
+          ['BUY', five[1]?.tuuid],
+        ]);
+        expect(five[1]).toMatchObject({
+          marketSnapshot: {
+            entry: { setup: 'vwap-rider', reversal: { side: 'PE', from: 25_000 } },
+          },
+        });
+        expect(five[1]?.symbol).toMatch(/PE$/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('restores both after a restart, and does not buy again inside the 10:00 slot', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const { bot, rider } = await atTen();
+        readStoredRows();
+        vi.setSystemTime(after('10:03'));
+        const next = await optionsAdvisorScenario({ params: riderOn });
+        next.setNiftyOpen(25_050);
+        const before = rows().length;
+        await next.advisor.startDecisionLoop(['NIFTY']);
+        next.advisor.stop();
+        const restored = rows().slice(before);
+        expect(actions(restored)).toEqual([
+          ['HOLD', bot?.tuuid],
+          ['HOLD', rider?.tuuid],
+        ]);
+        expect(restored.map((row) => row.marketSnapshot.position)).toMatchObject([
+          { setup: 'bot', premiumStop: bot?.marketSnapshot.position?.premiumStop },
+          { setup: 'vwap-rider', premiumStop: rider?.marketSnapshot.position?.premiumStop },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('buys only in an index the loop was started for, not in the one of an older bot trade', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(after('09:50'));
+        const first = await optionsAdvisorScenario({ params: riderOn });
+        await first.advisor.startDecisionLoop(['NIFTY']);
+        first.advisor.stop();
+        const bot = rows()[0];
+        readStoredRows();
+        vi.setSystemTime(after('10:00'));
+        // Bank NIFTY has no prices here, so the rider has nothing to buy.
+        const next = await optionsAdvisorScenario({ params: riderOn });
+        await next.advisor.startDecisionLoop(['BANKNIFTY']);
+        next.advisor.stop();
+        expect(actions(rows().slice(1))).toEqual([['HOLD', bot?.tuuid]]);
+        expect(rows()[1]?.marketSnapshot.readings?.map((item) => item.index)).toEqual([
+          'NIFTY',
+          'BANKNIFTY',
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('where NIFTY already turned this month (2026-12-30)', () => {
     // The bot's daily trades are used up, so only the rider can buy.
     const riderAlone: StrategyParams = { ...riderOn, maxTradesPerDay: 0 };
@@ -3578,7 +3801,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       }
     });
 
-    it('waits while a bot trade is open, and buys once that is sold', async () => {
+    it('buys the turn beside a trade the bot has bought since', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       try {
         // Futures under the average price: the rider wants a put, the bot buys its own call.
@@ -3592,24 +3815,14 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         scenario.advisor.stop();
         const bot = rows()[0];
         expect(bot).toMatchObject({ action: 'BUY', marketSnapshot: { entry: { setup: 'bot' } } });
-        // NIFTY makes the turn, but the bot's trade is still open.
         scenario.setNiftySpot(25_060);
-        expect(await reviewAt(scenario.advisor, '10:05')).toMatchObject({
-          action: 'HOLD',
-          tuuid: bot?.tuuid,
-        });
-        const stop = Number(bot?.marketSnapshot.position?.premiumStop);
-        scenario.setOptionPriceFactor((stop - 1) / scenario.optionPrice(bot?.symbol as string));
-        expect(await reviewAt(scenario.advisor, '10:10')).toMatchObject({
-          action: 'EXIT',
-          tuuid: bot?.tuuid,
-        });
-        scenario.setOptionPriceFactor(1);
-        expect(await reviewAt(scenario.advisor, '10:15')).toMatchObject({
-          action: 'BUY',
+        await reviewAt(scenario.advisor, '10:05');
+        expect(rows().map((row) => row.action)).toEqual(['BUY', 'HOLD', 'BUY']);
+        expect(rows()[1]).toMatchObject({ tuuid: bot?.tuuid });
+        expect(rows()[2]).toMatchObject({
           marketSnapshot: { entry: { setup: 'vwap-rider', reversal: { from: 25_000 } } },
         });
-        expect(rows().map((row) => row.action)).toEqual(['BUY', 'HOLD', 'EXIT', 'BUY']);
+        expect(rows()[2]?.tuuid).not.toBe(bot?.tuuid);
       } finally {
         vi.useRealTimers();
       }
@@ -3729,7 +3942,7 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
         });
       vi.setSystemTime(new Date(ist('2026-10-21', '10:05').getTime() + 20_000));
       const second = await optionsAdvisorScenario({ params: riderOn });
-      // −12%: past the bot's ₹10 stop, inside the rider's 18%.
+      // −12%: past the bot's stop, inside the rider's 18%.
       second.setOptionPriceFactor((entry * 0.88 - 0.1) / second.optionPrice(buy?.symbol as string));
       await second.advisor.startDecisionLoop(['NIFTY']);
       second.advisor.stop();

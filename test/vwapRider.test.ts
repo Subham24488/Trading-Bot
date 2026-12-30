@@ -53,7 +53,13 @@ function reading(overrides: Partial<RiderReading> = {}): RiderReading {
 
 function entryAt(hhmm: string, overrides: Partial<Parameters<typeof decideRiderEntry>[0]> = {}) {
   return decideRiderEntry(
-    { now: ist(DAY, hhmm), readings: [reading()], flat: true, riderTradesToday: 0, ...overrides },
+    {
+      now: ist(DAY, hhmm),
+      readings: [reading()],
+      riderTradeOpen: false,
+      riderTradesToday: 0,
+      ...overrides,
+    },
     on,
   );
 }
@@ -62,7 +68,12 @@ describe('decideRiderEntry', () => {
   it('is off by default', () => {
     expect(
       decideRiderEntry(
-        { now: ist(DAY, '10:00'), readings: [reading()], flat: true, riderTradesToday: 0 },
+        {
+          now: ist(DAY, '10:00'),
+          readings: [reading()],
+          riderTradeOpen: false,
+          riderTradesToday: 0,
+        },
         DEFAULT_STRATEGY,
       ),
     ).toEqual({ action: 'SKIP', reason: 'rider-off' });
@@ -87,8 +98,11 @@ describe('decideRiderEntry', () => {
     expect(entryAt('09:55')).toEqual({ action: 'SKIP', reason: 'not-check-time' });
   });
 
-  it('waits while any trade is open and takes one rider trade a day', () => {
-    expect(entryAt('10:00', { flat: false })).toEqual({ action: 'SKIP', reason: 'position-open' });
+  it('waits while a trade of its own is open and takes one rider trade a day', () => {
+    expect(entryAt('10:00', { riderTradeOpen: true })).toEqual({
+      action: 'SKIP',
+      reason: 'position-open',
+    });
     expect(entryAt('10:00', { riderTradesToday: 1 })).toEqual({
       action: 'SKIP',
       reason: 'rider-trade-done',
@@ -112,7 +126,7 @@ describe('decideRiderEntry', () => {
 });
 
 describe('decideSecondRiderEntry', () => {
-  const firstCall = { setup: 'vwap-rider', side: 'CE' } as const;
+  const firstCall = { setup: 'vwap-rider', index: 'NIFTY', side: 'CE' } as const;
   function secondAt(
     hhmm: string,
     overrides: Partial<Parameters<typeof decideSecondRiderEntry>[0]> = {},
@@ -138,17 +152,27 @@ describe('decideSecondRiderEntry', () => {
     }
   });
 
-  it('needs the rider’s first trade to be open, and only that one', () => {
-    for (const openTrades of [
-      [],
-      [{ setup: 'bot', side: 'CE' } as const],
-      [firstCall, firstCall],
-    ]) {
+  it('needs the rider’s first trade to be open, and only that one of its trades', () => {
+    const botPut = { setup: 'bot', index: 'BANKNIFTY', side: 'PE' } as const;
+    for (const openTrades of [[], [botPut], [firstCall, firstCall]]) {
       expect(secondAt('12:00', { openTrades })).toEqual({
         action: 'SKIP',
         reason: 'first-trade-not-open',
       });
     }
+    // An open bot trade makes no difference, whatever its index and side.
+    const openTrades = [botPut, firstCall];
+    const bankNifty = reading({ index: 'BANKNIFTY' });
+    expect(secondAt('12:00', { openTrades, readings: [bankNifty, reading()] })).toMatchObject({
+      action: 'BUY',
+      index: 'NIFTY',
+      side: 'CE',
+    });
+    const atVwap = reading({ futuresPrice: 25_000 });
+    expect(secondAt('12:00', { openTrades, readings: [bankNifty, atVwap] })).toEqual({
+      action: 'SKIP',
+      reason: 'at-vwap',
+    });
   });
 
   it('buys one second trade a day', () => {
@@ -159,7 +183,7 @@ describe('decideSecondRiderEntry', () => {
   });
 
   it('never buys a put beside a call, and follows the same signal rule as the first', () => {
-    const put = { openTrades: [{ setup: 'vwap-rider', side: 'PE' } as const] };
+    const put = { openTrades: [{ ...firstCall, side: 'PE' as const }] };
     expect(secondAt('12:00', put)).toEqual({ action: 'SKIP', reason: 'other-side' });
     expect(secondAt('12:00', { readings: [reading({ score: -1 })] })).toEqual({
       action: 'SKIP',
@@ -387,7 +411,7 @@ describe('rider confidence tiers', () => {
         {
           now: ist(DAY, '10:00'),
           readings: [reading({ score: -1 })],
-          flat: true,
+          riderTradeOpen: false,
           riderTradesToday: 0,
         },
         noSkip,

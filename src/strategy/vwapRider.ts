@@ -8,7 +8,7 @@ import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
 
 /**
- * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
+ * VWAP rider: a second setup beside the bot's own entries, which never hold it back. At
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
  * strike nearest `rider.targetPremium`, unless the biggest NIFTY stocks are moving the other way
  * (`rider.bigStocks`) or NIFTY already turned against that side here this month
@@ -167,7 +167,7 @@ export function riderLots(strongDay: boolean, params: StrategyParams): number {
 }
 
 /**
- * Flat book at the rider's check time: BUY the first index (in the order given) whose future is
+ * No rider trade open at its check time: BUY the first index (in the order given) whose future is
  * clearly on one side of VWAP and, with `skipWhenSignalsAgainst`, whose 8 market signals do not
  * point against that side; otherwise SKIP with the reason.
  */
@@ -175,8 +175,8 @@ export function decideRiderEntry(
   input: {
     now: Date;
     readings: readonly RiderReading[];
-    /** True when no trade, the bot's or the rider's, is open. */
-    flat: boolean;
+    /** True while a trade of the rider is open. A bot trade does not hold it back. */
+    riderTradeOpen: boolean;
     riderTradesToday: number;
   },
   params: StrategyParams,
@@ -188,7 +188,7 @@ export function decideRiderEntry(
   if (!atCheckTime(input.now, rider.checkMinute)) {
     return { action: 'SKIP', reason: 'not-check-time' };
   }
-  if (!input.flat) {
+  if (input.riderTradeOpen) {
     return { action: 'SKIP', reason: 'position-open' };
   }
   if (input.riderTradesToday >= rider.maxTradesPerDay) {
@@ -199,13 +199,14 @@ export function decideRiderEntry(
 
 /**
  * The rider's second trade (`rider.secondTrade`): at its check time it follows the same side rules
- * as the first, but only while that one is still open, and only on its side.
+ * as the first, but only while that one is still open, and only on its index and side. An open bot
+ * trade makes no difference.
  */
 export function decideSecondRiderEntry(
   input: {
     now: Date;
     readings: readonly RiderReading[];
-    openTrades: readonly Pick<OpenPosition, 'setup' | 'side'>[];
+    openTrades: readonly Pick<OpenPosition, 'setup' | 'index' | 'side'>[];
     riderTradesToday: number;
   },
   params: StrategyParams,
@@ -220,11 +221,12 @@ export function decideSecondRiderEntry(
   if (input.riderTradesToday > rider.maxTradesPerDay) {
     return { action: 'SKIP', reason: 'rider-trade-done' };
   }
-  const [first, ...others] = input.openTrades;
-  if (first?.setup !== 'vwap-rider' || others.length > 0) {
+  const [first, ...others] = input.openTrades.filter((trade) => trade.setup === 'vwap-rider');
+  if (!first || others.length > 0) {
     return { action: 'SKIP', reason: 'first-trade-not-open' };
   }
-  const decision = pickRiderSide(input.readings, params);
+  const readings = input.readings.filter((reading) => reading.index === first.index);
+  const decision = pickRiderSide(readings, params);
   return decision.action === 'BUY' && decision.side !== first.side
     ? { action: 'SKIP', reason: 'other-side' }
     : decision;

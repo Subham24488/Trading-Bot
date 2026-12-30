@@ -100,7 +100,7 @@ export type TurnLevelParams = {
 };
 
 /**
- * VWAP rider (vwapRider.ts): a second setup that only trades while the bot is flat. At
+ * VWAP rider (vwapRider.ts): a second setup beside the bot, also while a bot trade is open. At
  * `checkMinute` it buys the side of VWAP the future is on and holds it with wide exits, so a
  * rally the bot's ₹ profit lock sells early is still ridden. 45-session replay (2026-11-30, real
  * Zerodha prices): bot +₹34,958 alone, +₹57,197 with the rider; 27 rider trades won 52%.
@@ -292,9 +292,18 @@ export type StrategyParams = {
    * `profitLockInr` up: 0 is the buy price itself.
    */
   profitLockStartInr: number;
-  /** ₹ per unit: the most a trade may lose at its chart stop, spread included (`stopLossInr` 0). */
+  /** ₹ per unit: the most a trade may lose at its chart stop, spread included (no fixed stop). */
   maxRiskPerUnitInr: number;
-  /** ₹ per unit: fixed stop on the option price, buy price − this; 0 uses the chart stop. */
+  /**
+   * NIFTY options only: fixed stop on the option price in NIFTY points. The option is sold once it
+   * has lost what NIFTY moving this far against the trade costs it, by its delta at the buy (28
+   * points are about ₹18 on a weekly option near ₹300). 0 uses `stopLossInr`.
+   */
+  stopLossNiftyPoints: number;
+  /**
+   * ₹ per unit: fixed stop on the option price, buy price − this, for the other indexes and while
+   * `stopLossNiftyPoints` is 0; 0 uses the chart stop.
+   */
   stopLossInr: number;
   /** ₹ per unit: the stop-loss order sells with a limit this far below its trigger price. */
   stopLimitGapInr: number;
@@ -425,6 +434,10 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   profitLockStartInr: 0,
   // About ₹1,050 on a 65-unit NIFTY lot with charges; past stopped trades lost ₹1,650–3,340.
   maxRiskPerUnitInr: 15,
+  // User, 2026-12-30: ₹10 was only about 16 NIFTY points on a ₹300 weekly option, less than its
+  // normal swings. 65 days, 1 lot, after charges: the bot alone made +₹63,355 (54% won) against
+  // +₹36,555 (42%) with ₹10; 22 to 36 points were all better than ₹10.
+  stopLossNiftyPoints: 28,
   stopLossInr: 10,
   stopLimitGapInr: 5,
   stopRepriceSeconds: 5,

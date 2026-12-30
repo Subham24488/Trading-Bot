@@ -9,7 +9,18 @@ import { formatExpiry, formatInr, formatSignedInr } from '../strategy/rationale.
  * with the time (IST).
  *
  *   10:00 - BUY  - NIFTY 29 DEC 25700 PE - ₹293.52 - SL ₹240.65 - Updated SL none - P/L none
+ *   10:05 - SKIP - No option bought - Blocked by chasing - Score −5 - Would buy NIFTY 29 DEC 25700 PE
  */
+
+/** Why the bot bought nothing. */
+export type SkippedBuy = {
+  /** The bot's checks that stopped it, by the names stored in the snapshot's `blockedBy`. */
+  blockedBy: readonly string[];
+  /** Sum of the 8 market signals: above 0 for calls, below 0 for puts; null without a reading. */
+  score: number | null;
+  /** The option it would have bought; null when the market gave it no side. */
+  wouldBuy: string | null;
+};
 
 /** One decision for the terminal. null means there is none (yet). */
 export type TerminalDecision = {
@@ -24,6 +35,8 @@ export type TerminalDecision = {
   updatedStopLoss: number | null;
   /** Profit or loss after estimated charges. */
   profitInr: number | null;
+  /** SKIP only. */
+  skipped?: SkippedBuy;
   /** Made while replaying a past day, not live. */
   replay: boolean;
 };
@@ -44,15 +57,25 @@ export function optionName(
   return `${index} ${formatExpiry(expiry).toUpperCase()} ${strike} ${side}`;
 }
 
-/** Action - option - price - stop-loss - updated stop-loss - profit or loss. */
+/**
+ * Action - option - price - stop-loss - updated stop-loss - profit or loss. A SKIP has none of
+ * those: action - blocked by - score - the option it would have bought.
+ */
 export function decisionLine(decision: TerminalDecision, useColor: boolean): string {
   const paint = (text: string, color: keyof typeof COLORS) =>
     useColor ? `\u001b[${COLORS[color]}m${text}\u001b[39m` : text;
   const rupees = (value: number | null) => (value === null ? 'none' : formatInr(value));
-  const { option, profitInr } = decision;
+  const { option, profitInr, skipped } = decision;
   const parts = [paint(decision.action.padEnd(4), 'cyan')];
   if (option === null) {
     parts.push(paint('No option bought', 'white'));
+    if (skipped) {
+      parts.push(
+        paint(`Blocked by ${skipped.blockedBy.join(', ') || 'none'}`, 'yellow'),
+        `Score ${signed(skipped.score)}`,
+        paint(`Would buy ${skipped.wouldBuy ?? 'none'}`, 'white'),
+      );
+    }
   } else {
     parts.push(
       paint(option, 'white'),
@@ -65,6 +88,14 @@ export function decisionLine(decision: TerminalDecision, useColor: boolean): str
     );
   }
   return `${parts.join(' - ')}${decision.replay ? ' (replay)' : ''}`;
+}
+
+/** "+3", "−3" or "0". */
+function signed(value: number | null): string {
+  if (value === null) {
+    return 'none';
+  }
+  return value > 0 ? `+${value}` : String(value).replace('-', '−');
 }
 
 type LogEntry = {

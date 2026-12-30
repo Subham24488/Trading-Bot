@@ -9,6 +9,7 @@ import type { IntradayBar } from '../src/universe/types.js';
 export const MOMENTUM_RULES: StrategyParams = {
   ...DEFAULT_STRATEGY,
   entryMode: 'momentum',
+  stopLossNiftyPoints: 0,
   stopLossInr: 0,
   takeProfitInr: 0,
   profitStepInr: 0,

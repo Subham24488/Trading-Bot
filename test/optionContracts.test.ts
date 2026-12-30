@@ -244,7 +244,7 @@ describe('buildCandidates', () => {
   });
 });
 
-describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
+describe('contract plans with the fixed stop of 28 NIFTY points', () => {
   const plan: TradePlanInput = {
     stopSpot: 24_980,
     targetSpot: 25_080,
@@ -263,15 +263,16 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
     expect(candidates[0]!.delta).toBeLessThan(0.46);
   });
 
-  it('puts the stop ₹10 under the buy price on the tick, moves it to the buy price at ₹10 over it, and has no target', () => {
+  it('puts the stop what 28 points cost the option under its buy price, on the tick, moves it to the buy price at ₹10 over it, and has no target', () => {
     const { candidates } = candidatesFor(nearMoney(), DEFAULT_STRATEGY, plan);
     for (const candidate of candidates) {
       const stopped = candidate.plan!;
-      // Rounded up to the ₹0.05 tick, so the loss is at most ₹10.
-      expect(candidate.ask - stopped.premiumStop).toBeLessThanOrEqual(10 + 1e-9);
-      expect(candidate.ask - stopped.premiumStop).toBeGreaterThan(9.95 - 1e-9);
+      expect(stopped.riskPerUnit).toBeCloseTo(28 * candidate.delta, 1);
+      // Rounded up to the ₹0.05 tick, so the loss is never more than that.
+      const stopInr = candidate.ask - stopped.premiumStop;
+      expect(stopInr).toBeLessThanOrEqual(stopped.riskPerUnit + 0.01);
+      expect(stopInr).toBeGreaterThan(stopped.riskPerUnit - 0.06);
       expect(Math.round(stopped.premiumStop * 20)).toBeCloseTo(stopped.premiumStop * 20, 6);
-      expect(stopped.riskPerUnit).toBe(10);
       expect(stopped.targetPrice).toBeNull();
       expect(stopped.lockPrice).toBeCloseTo(candidate.ask + 10, 2);
       const atStop = estimateOptionsRoundTripCost({
@@ -294,6 +295,35 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
     }
   });
 
+  it('puts the stop ₹10 under the buy price with the points off, and for another index', () => {
+    const off = candidatesFor(nearMoney(), { ...DEFAULT_STRATEGY, stopLossNiftyPoints: 0 }, plan);
+    const bankNifty = buildCandidates(
+      {
+        chain: nearMoney().map((row) => ({ ...row, index: 'BANKNIFTY' })),
+        index: 'BANKNIFTY',
+        side: 'CE',
+        spot: 25_000,
+        step: 50,
+        todayYmd: '2026-10-21',
+        indexDaily: [],
+        plan,
+      },
+      DEFAULT_STRATEGY,
+    );
+    for (const { candidates } of [off, bankNifty]) {
+      expect(candidates).toHaveLength(5);
+      expect(candidates.every((item) => item.plan?.riskPerUnit === 10)).toBe(true);
+    }
+  });
+
+  it('never puts the stop more than 20% under the buy price', () => {
+    // 28 points would cost this ₹40 option about ₹14.
+    const cheap = callQuote(25_000, { ltp: 40, bid: 39.9, ask: 40.1 });
+    const { candidates } = candidatesFor([cheap], DEFAULT_STRATEGY, plan);
+    expect(candidates[0]?.plan?.riskPerUnit).toBeGreaterThan(8.02);
+    expect(candidates[0]?.plan?.premiumStop).toBeCloseTo(40.1 * 0.8, 2);
+  });
+
   it('needs a normal-sized move for ₹15; a near level or a far chart stop no longer rejects', () => {
     // Pullback entries: 13 points to the next level is fine (the 11-13 winners went through).
     const near = candidatesFor(nearMoney(), DEFAULT_STRATEGY, { ...plan, rewardPoints: 13 });
@@ -311,7 +341,7 @@ describe('contract plans with the fixed ₹10 stop and ₹15 target', () => {
       code: 'target-out-of-reach',
       reason: expect.stringContaining('normal 5-minute swings'),
     });
-    // A 60-point chart stop is beyond the ₹15 limit under the earlier rules, but not with ₹10.
+    // A 60-point chart stop is beyond the ₹15 limit under the earlier rules; the fixed stop has none.
     const far = { ...plan, riskPoints: 60 };
     expect(candidatesFor(nearMoney(), DEFAULT_STRATEGY, far).candidates.length).toBeGreaterThan(0);
     expect(candidatesFor(nearMoney(), MOMENTUM_RULES, far).rejected[0]).toMatchObject({
@@ -397,9 +427,9 @@ describe("the bot's pick nearest ₹300 (2026-12-09)", () => {
     expect(candidatesFor(wide(), DELTA_PICK, plan).candidates[0]?.symbol).toBe('NIFTY26OCT25100CE');
   });
 
-  it('keeps the ₹10 stop and the profit-lock room check, unlike the rider', () => {
+  it('keeps the 28-point stop and the profit-lock room check, unlike the rider', () => {
     const { candidates } = candidatesFor(wide(), DEFAULT_STRATEGY, plan);
-    expect(candidates[0]?.plan).toMatchObject({ riskPerUnit: 10 });
+    expect(candidates[0]?.plan?.riskPerUnit).toBeCloseTo(28 * candidates[0]!.delta, 1);
     // A dead market: 3-point swings cannot give the ₹10 lock, so the bot buys nothing; the rider
     // has no such check.
     const quiet = { ...plan, atr: 3 };

@@ -238,7 +238,7 @@ function newestRow(where: Prisma.LlmTradeDecisionWhereInput) {
 /**
  * The open trades, oldest first: the one behind the newest row (EXIT/SKIP ⇒ it is closed), and any
  * other bought since the last SKIP that has no EXIT. A SKIP is stored only while no trade is open.
- * There are two while the rider's second trade (`rider.secondTrade`) runs beside its first.
+ * There are several while the rider's trades run beside a bot trade, or its second beside its first.
  */
 export async function findOpenTrades(simulationId?: string): Promise<OpenTradeRecord[]> {
   const run = runFilter(simulationId);

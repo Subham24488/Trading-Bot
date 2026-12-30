@@ -1,9 +1,9 @@
-# Zone reversals, level reversals and the analyst-level sale
+# Zone reversals, level reversals, the bot's stop-loss and the analyst-level sale
 
 Two uses of the weekly analyst levels: an entry for sideways markets (below), and selling bot
 trades at the levels ([Analyst-level sale](#analyst-level-sale-bot-trades-only)). The bot's
 [reversal trades where NIFTY already turned](#reversal-trades-where-nifty-already-turned) find their
-levels in this month's prices.
+levels in this month's prices. All bot trades share one [stop-loss](#the-bots-stop-loss).
 
 ## Zone reversals
 
@@ -26,8 +26,8 @@ setting: `zoneReversal` in [src/strategy/params.ts](../src/strategy/params.ts); 
   - today's biggest open-interest build-up: the call strike with the largest rise at or above
     the price is resistance; the put strike with the largest rise at or below it is support.
 - **Contract, stop and exits:** the bot's own: 1 lot, the option priced nearest ₹300
-  (`botTargetPremium`), ₹10 stop, profit lock, chart stop, and the trend-reversal exit if the
-  15-minute trend turns against it.
+  (`botTargetPremium`), its [stop-loss](#the-bots-stop-loss), profit lock, chart stop, and the
+  trend-reversal exit if the 15-minute trend turns against it.
 - **Records:** a zone trade is a bot trade (`setup: 'bot'`). Its BUY says why in plain words
   and carries `entry.zone` in the snapshot. A SKIP on a flat trend ends with a "Zone check: …"
   sentence.
@@ -47,8 +47,9 @@ settings: `botReversals` and `turnLevels` in [src/strategy/params.ts](../src/str
 - **Order:** it is looked for last at every cycle (every 5 minutes): after the rider, the bot's own
   entry and the zone reversals above. Those stay as they are, so the bot may still buy a call itself
   where the rider is held back.
-- **Contract, stop and limits:** the bot's own: 1 lot, the option priced nearest ₹300, ₹10 stop,
-  9:30–13:25 with the break, 3 trades and 3 losses a day, the 10-minute cooldown.
+- **Contract, stop and limits:** the bot's own: 1 lot, the option priced nearest ₹300, its
+  [stop-loss](#the-bots-stop-loss), 9:30–13:25 with the break, 3 trades and 3 losses a day, the
+  10-minute cooldown.
 - **Exits:** the bot's own, but not the trend-reversal exit: such a trade starts against the
   15-minute trend and would be sold at once.
 - **Missing data:** if NIFTY's 1-minute candles cannot be read, there are no such trades and a
@@ -57,9 +58,41 @@ settings: `botReversals` and `turnLevels` in [src/strategy/params.ts](../src/str
   waited for is stored with every row (`waitingReversals`), so a restart keeps it.
 - **Off:** `botReversals: false` in `DEFAULT_STRATEGY`.
 
-Backtest (70 sessions, 16 Sep – 29 Dec, real option prices, 1 lot, after charges): bot alone
-+₹58,566 (75 of 157 won) against +₹51,879 (71 of 154 won); 14 reversal trades, 9 won. With the rider
-on: 11 reversal trades, 6 won, +₹10,184.
+Backtest (70 sessions, 16 Sep – 29 Dec, real option prices, 1 lot, after charges, still with the ₹10
+stop): bot alone +₹58,566 (75 of 157 won) against +₹51,879 (71 of 154 won); 14 reversal trades, 9
+won. With the rider on: 11 reversal trades, 6 won, +₹10,184.
+
+## The bot's stop-loss
+
+Since 2026-12-30, for every bot trade. Setting: `stopLossNiftyPoints` in
+[src/strategy/params.ts](../src/strategy/params.ts).
+
+- **Where it is:** the option is sold once it has lost what 28 NIFTY points against the trade cost it:
+  28 × its delta at the buy. On a weekly option near ₹300 that is about ₹18 (until 2026-12-30 it was
+  ₹10, about 16 points). It is never more than 20% under the buy price.
+- **Unchanged:** the order rests from the moment of the buy, is checked every 15 seconds, and moves up
+  to the buy price once the option is ₹10 up, then ₹5 for every further ₹5. All other exits stay. The
+  rider keeps its own 18% stop.
+- **A full stop-loss** costs about ₹1,200 with charges (₹790 before), so three of them cost about
+  ₹3,700 in a day.
+- **Other indexes** keep ₹10 (`stopLossInr`): Bank NIFTY moves about twice as many points, and only
+  NIFTY was tested.
+- **Records:** the BUY says how many points away the stop is.
+- **Off:** `stopLossNiftyPoints: 0` goes back to ₹10.
+
+Results, 1 lot, after charges, 65 trading days, 16 Sep – 29 Dec (2026-12-30; September and October on
+calculated weekly option prices, real prices since November):
+
+|                           | Bot alone                | Max drawdown | Since November          |
+| ------------------------- | ------------------------ | ------------ | ----------------------- |
+| ₹10                       | +₹36,555 (70 of 165 won) | −₹6,009      | +₹18,347 (41 of 96 won) |
+| **28 NIFTY points (now)** | +₹63,355 (86 of 160 won) | −₹6,315      | +₹36,417 (51 of 94 won) |
+
+Expect less than this. Every distance from 22 to 36 points beat ₹10, and 28 is one of the best of them.
+December is flat with both (−₹977 and −₹594). None of the 14 live paper trades of 14–29 December would
+have been saved: they fell further, and would have lost ₹11,361 instead of ₹5,300. Reports:
+History/dec-analysis/BOT-STOP-28-POINTS-AND-RIDER-BESIDE-BOT-2026-12-30.md and
+BOT-LOSSES-SINCE-NOVEMBER-2026-12-30.md.
 
 ## Analyst-level sale (bot trades only)
 
