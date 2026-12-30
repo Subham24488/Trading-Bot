@@ -42,6 +42,31 @@ early. Code: [src/strategy/vwapRider.ts](../src/strategy/vwapRider.ts); settings
   - **Weights:** NSE's of 30 Nov 2026. Update `rider.bigStocks.weights` when the ten change.
   - **Off:** `bigStocks: null`.
   - **Results:** see [Big-stocks rule: results](#big-stocks-rule-results).
+- **Where NIFTY already turned** (2026-12-30, `rider.blockAtTurnLevels`): at 10:00 and 12:00 the
+  rider buys no call when NIFTY is within 25 points of two or more highs where it turned down this
+  month, and no put within 25 points of two or more lows where it turned up. The bot's own entry
+  check runs instead. Code: [src/strategy/turnLevels.ts](../src/strategy/turnLevels.ts); settings:
+  `turnLevels` in `params.ts`.
+  - **Such a high:** NIFTY rose at least 0.25% to it and then fell at least 0.5% before it was above
+    it again. A low is the other way round. Only earlier days of the same calendar month count, so
+    on the first trading day of a month there are none, and the rider trades as without this rule.
+  - **Reversal trade:** after a block the rider waits up to 2 hours. Once NIFTY has moved 50 points
+    the other way it buys that side: a put after a held-back call, a call after a held-back put.
+    It looks at every cycle (every 5 minutes), only while no trade is open, and tries once per
+    block, so there are still at most two rider trades a day. The option is the one the held-back
+    trade would have looked for (nearest ₹300, or ₹200 after a 12:00 block), and all exits below
+    apply. The signals, the big stocks and these levels are not checked for it.
+  - **At 12:00:** a reversal trade that is still open counts as the first trade, so a second one can
+    follow in its direction.
+  - **Missing data:** if NIFTY's 1-minute candles cannot be read, the rider trades without this rule
+    and a warning is logged. Recordings from before 2026-12-30 do not have the month's candles, so
+    their replays trade without it too.
+  - **Records:** the 10:00 SKIP names the levels and what the rider waits for; for 12:00 only the
+    full log (`LOG_LEVEL=debug`) does, as `turn-level`. The BUY of a reversal says why and carries
+    `entry.reversal`. The turn waited for is stored with every row (`waitingReversals`), so a
+    restart keeps it.
+  - **Off:** `blockAtTurnLevels: false` turns off the block and the reversal trade.
+  - **Results:** see [Where NIFTY already turned: results](#where-nifty-already-turned-results).
 - **Strong day:** India VIX up 2% or more since yesterday's close at the check
   (`rider.strongDayVixRisePct`), or NIFTY opened 0.5% or more away from yesterday's close either
   way (`rider.strongDayGapPct`), with the signals not against the side. A strong-day trade is
@@ -243,6 +268,31 @@ the last three count: on 21 Sep the bot already had a trade open. Four trades ar
 the best of 75 rules of its kind, so expect less than this. On calculated option prices for 12 older
 years (2015 – 15 Sep 2026) it skipped 46 trades and made ₹45,618 more, better in 9 of 12 years; 15%
 and 25% did about half as well. Report: History/dec-analysis/RIDER-REDUCE-LOSSES-DEC-2026-12-29.md.
+
+## Where NIFTY already turned: results
+
+Real option prices, 1 lot per trade, after charges (2026-12-30).
+
+|                                        | Without                   | **With the block and the reversal (now)** |
+| -------------------------------------- | ------------------------- | ----------------------------------------- |
+| December, rider alone, weekly options  | +₹44,453 (16 of 23 won)   | +₹67,541 (17 of 20 won)                   |
+| 70 sessions, 16 Sep – 29 Dec, with bot | +₹198,524 (94 of 164 won) | +₹153,677 (86 of 163 won)                 |
+| ↳ max drawdown                         | −₹3,741                   | −₹4,342                                   |
+| 70 sessions, rider alone               | +₹189,277 (59 of 80 won)  | +₹132,064 (46 of 63 won)                  |
+
+- **Better in December:** it held back five trades, four losers and one winner (−₹4,144 together).
+  The December row runs to 30 December 13:15 and counts that day's put, still open then, at
+  +₹16,809. Without that day it is +₹50,731 against +₹46,487, and the rule was thought of after
+  seeing it.
+- **Worse over the 70 sessions:** ₹27,956 of the ₹44,847 lost is 19 and 20 November, two strong up
+  days: the 10:00 call was held back, and without it there was no 12:00 call either.
+- **The bot's reversal trades** ([zone-reversal.md](zone-reversal.md)) are in the "now" rows with the
+  bot. With only those and this rule off, the 70 sessions make +₹199,827 (95 of 168 won).
+- **Older years:** on calculated option prices for 12 years (2015 – 15 Sep 2026) the block cost
+  ₹182,362, and the reversal trades won back about ₹113,000 of it.
+
+Reports: History/dec-analysis/RIDER-ZONE-RULE-SAME-MONTH-DEC-2026-12-30.md and
+RIDER-ZONE-REVERSAL-TRADE-DEC-2026-12-30.md.
 
 ## Paper trading and go/no-go
 

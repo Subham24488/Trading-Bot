@@ -84,6 +84,21 @@ export type TrendDayParams = {
   breakoutVolumeMultiple: number;
 };
 
+/** Levels where NIFTY already turned this month, and the turn there again (turnLevels.ts). */
+export type TurnLevelParams = {
+  /** A high counts when NIFTY rose at least this % to it... */
+  approachPct: number;
+  /** ...and then fell at least this % before it was above it again; a low the other way round. */
+  awayPct: number;
+  /** NIFTY stands at such levels when at least `minTurns` of them are within this many points. */
+  nearPoints: number;
+  minTurns: number;
+  /** A reversal trade is bought once NIFTY has moved this many points away from there... */
+  reversalPoints: number;
+  /** ...within this many minutes. */
+  reversalMinutes: number;
+};
+
 /**
  * VWAP rider (vwapRider.ts): a second setup that only trades while the bot is flat. At
  * `checkMinute` it buys the side of VWAP the future is on and holds it with wide exits, so a
@@ -150,6 +165,13 @@ export type RiderParams = {
     /** NSE symbol and its weight in NIFTY 50 (%). */
     weights: Readonly<Record<string, number>>;
   } | null;
+  /**
+   * No rider trade where NIFTY already turned against it this month (`turnLevels`): no call at such
+   * highs, no put at such lows. When NIFTY then turns there again, the rider buys that side
+   * instead, with the option price of the trade held back and all its usual exits, without the
+   * signal and big-stocks checks; one try. false turns both off.
+   */
+  blockAtTurnLevels: boolean;
   /** Minutes past the hour when the VWAP exit is checked (the half-hour marks). */
   exitCheckMinutes: readonly number[];
   /**
@@ -196,6 +218,15 @@ export type StrategyParams = {
    * null turns zone trades off.
    */
   zoneReversal: { nearPct: number } | null;
+  /** Used by `rider.blockAtTurnLevels` and `botReversals`; NIFTY only. */
+  turnLevels: TurnLevelParams;
+  /**
+   * Reversal trades of the bot: when NIFTY stood where it already turned this month (`turnLevels`)
+   * and turns there again, the bot buys that side with its own rules, hours and daily limits. Its
+   * own entries come first and stay as they are. Such a trade starts against the 15-minute trend,
+   * so it is not sold for that. false turns it off.
+   */
+  botReversals: boolean;
   /**
    * Selling a bot trade at the analyst levels (analystLevelExit.ts): at the buy the bot notes the
    * nearest analyst zone ahead (above for a call, below for a put) and sells once the index is
@@ -334,6 +365,19 @@ export const DEFAULT_STRATEGY: StrategyParams = {
   // 55-session backtest (2026-12-08, rider on): zone trades while the 15-minute trend is flat made
   // +₹127,472 against +₹123,469; 7 trades, 4 won. Zones on every day, against the trend, lost.
   zoneReversal: { nearPct: 0.15 },
+  // User, 2026-12-30: of the rider's 23 trades in December, the 5 bought where NIFTY had already
+  // turned against them twice that month won 1 and lost ₹4,144.
+  turnLevels: {
+    approachPct: 0.25,
+    awayPct: 0.5,
+    nearPoints: 25,
+    minTurns: 2,
+    reversalPoints: 50,
+    reversalMinutes: 120,
+  },
+  // 70-session replay (2026-12-30, 16 Sep – 29 Dec): bot alone +₹58,566 against +₹51,879 without;
+  // 14 reversal trades, 9 won.
+  botReversals: true,
   // 55-session backtest (2026-12-09): selling bot trades at the analyst levels made +₹131,972
   // against +₹127,472 with the rider on, +₹53,745 against +₹46,393 with it off. It sold 6 trades,
   // all winners; most of the gain is 2 days (15 and 30 Oct).
@@ -538,6 +582,12 @@ export const DEFAULT_STRATEGY: StrategyParams = {
         'M&M': 2.59,
       },
     },
+    // User, 2026-12-30. December, rider alone on weekly options: 17 of 20 won and +₹67,541 against
+    // 16 of 23 and +₹44,453 (to 30 Dec 13:15, that day's put still open). 70 sessions, 16 Sep –
+    // 29 Dec, are worse with it: rider alone +₹132,064 against +₹189,277, rider + bot +₹153,677
+    // against +₹199,827, both with `botReversals`. On strong days (19 and 20 Nov) it holds back
+    // trades that ran most of the day.
+    blockAtTurnLevels: true,
     exitCheckMinutes: [0, 30],
     // 69-session replay (2026-12-29, rider + bot): +₹107,768 against +₹105,780 without, drawdown
     // −₹6,651 against −₹8,692; 7 rider trades sold earlier, all losers either way. Checks every 5

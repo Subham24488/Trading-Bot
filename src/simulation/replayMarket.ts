@@ -152,8 +152,9 @@ export class ReplayBroker implements MarketDataBroker {
     const from = fromIstWallClock(fromIst);
     const nowMs = this.now().getTime();
     const series = [...this.series.values()].find((item) => item.token === instrumentToken);
+    const earlier = this.recording.minuteHistory?.[String(instrumentToken)] ?? [];
     return Promise.resolve(
-      (series?.minuteBars ?? []).filter((bar) => {
+      [...earlier, ...(series?.minuteBars ?? [])].filter((bar) => {
         const start = Date.parse(bar.t);
         return start >= from && start + MINUTE_MS <= nowMs;
       }),

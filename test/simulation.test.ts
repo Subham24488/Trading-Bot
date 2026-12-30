@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,7 +68,7 @@ vi.mock('../src/database.js', () => ({
   },
 }));
 
-const { ist, uptrendFuturesBars } = await import('./marketFixtures.js');
+const { ist, turningDay, uptrendFuturesBars } = await import('./marketFixtures.js');
 const { blackScholesPrice } = await import('../src/options/greeksIv.js');
 const { getCatalogTradingsymbols, loadKiteInstruments } =
   await import('../src/instruments/kiteInstruments.js');
@@ -313,6 +313,18 @@ describe('ReplayBroker', () => {
       ist(DAY, '10:29').toISOString(),
     ]);
   });
+
+  it("serves NIFTY's earlier candles of the month when the recording has them", async () => {
+    const earlier = turningDay('2026-10-20', 24_850, 25_000, 24_850);
+    const clock = new SimulationClock(ist(DAY, '09:17'));
+    const read = (day: MarketRecording, from: string) =>
+      new ReplayBroker(day, clock.now).getMinuteCandles(NIFTY_TOKEN, from);
+    const today = await read(recordedDay(), '2026-09-24 00:00:00');
+    expect(today).toHaveLength(2);
+    const day = { ...recordedDay(), minuteHistory: { [String(NIFTY_TOKEN)]: earlier } };
+    expect(await read(day, '2026-09-24 00:00:00')).toEqual([...earlier, ...today]);
+    expect(await read(day, '2026-10-21 00:00:00')).toEqual(today);
+  });
 });
 
 describe('ReplayHeadlines', () => {
@@ -505,6 +517,14 @@ describe('SimulationService', () => {
       expect(first.dataFile).toBe(path.join(simulationDir, `${DAY}.json`));
       const saved = JSON.parse(await readFile(first.dataFile, 'utf8')) as MarketRecording;
       expect(saved.series.some((item) => item.key === 'NFO:NIFTY26OCT25000CE')).toBe(true);
+      // NIFTY's candles of the month up to the day before, for the levels where it turned.
+      expect(Object.keys(saved.minuteHistory ?? {})).toEqual([String(NIFTY_TOKEN)]);
+      expect(kite.getMinuteCandles).toHaveBeenCalledWith(
+        NIFTY_TOKEN,
+        '2026-09-24 00:00:00',
+        '2026-10-20 23:59:59',
+        { includeOi: false },
+      );
       expect(first.decisions.BUY).toBeGreaterThan(0);
       expect(first.trades[0]).toMatchObject({
         symbol: BOUGHT,
@@ -523,6 +543,35 @@ describe('SimulationService', () => {
       );
       expect(second.netPnlInr).toBe(first.netPnlInr);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still records and replays a day when the candles of the month cannot be read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ist('2026-10-22', '18:00'));
+    const savedDay = path.join(simulationDir, `${DAY}.json`);
+    await rm(savedDay, { force: true });
+    try {
+      const day = recordedDay();
+      const kite = recorderBroker(day);
+      const minutes = kite.getMinuteCandles.getMockImplementation()!;
+      kite.getMinuteCandles.mockImplementation(async (token: number, from?: string) => {
+        if (from?.startsWith('2026-09-24')) {
+          throw new Error('timeout');
+        }
+        return minutes(token);
+      });
+      const result = await service(new DecisionRunLock(), kite).run({
+        date: DAY,
+        indexes: ['NIFTY'],
+      });
+      expect(result.trades[0]).toMatchObject({ symbol: BOUGHT });
+      const saved = JSON.parse(await readFile(savedDay, 'utf8')) as MarketRecording;
+      expect(saved.minuteHistory).toEqual({});
+      expect(saved.dataGaps).toContain('NIFTY 1-minute candles of the month unavailable');
+    } finally {
+      await rm(savedDay, { force: true });
       vi.useRealTimers();
     }
   });
@@ -592,6 +641,45 @@ describe('SimulationService', () => {
         symbol: BOUGHT,
         buyAt: new Date(ist(DAY, '10:10').getTime() + 20_000).toISOString(),
       });
+    } finally {
+      await rm(savedDay, { force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays no rider call where NIFTY turned before, and an old recording as before', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ist('2026-10-22', '18:00'));
+    const savedDay = path.join(simulationDir, `${DAY}.json`);
+    try {
+      const riderBuys = async (day: MarketRecording) => {
+        await writeFile(savedDay, JSON.stringify(day));
+        rows.length = 0;
+        const simulator = new SimulationService({
+          llm: unusedLlm(),
+          kite: recorderBroker(day),
+          news: { fetchIndexNewsOn: vi.fn().mockResolvedValue([]) },
+          logger: logger(),
+          runLock: new DecisionRunLock(),
+          params: { ...DEFAULT_STRATEGY, rider: { ...DEFAULT_STRATEGY.rider, enabled: true } },
+        });
+        const result = await simulator.run({ date: DAY, indexes: ['NIFTY'] });
+        expect(result.recorded).toBe(false);
+        return result.trades.filter((trade) => trade.setup === 'vwap-rider').map((t) => t.buyAt);
+      };
+      const at = (hhmm: string) => new Date(ist(DAY, hhmm).getTime() + 20_000).toISOString();
+      const day = recordedDay();
+      const spot = day.series.find((item) => item.token === NIFTY_TOKEN)!.minuteBars;
+      const atTen = spot.find((item) => item.t === ist(DAY, '09:59').toISOString())!.c;
+      const turnedHere = [
+        ...turningDay('2026-10-19', atTen - 150, atTen, atTen - 150),
+        ...turningDay('2026-10-20', atTen - 150, atTen + 5, atTen - 150),
+      ];
+      // An old recording has no candles of the month: the calls of 10:00 and 12:00.
+      expect(await riderBuys(day)).toEqual([at('10:00'), at('12:00')]);
+      expect(
+        await riderBuys({ ...day, minuteHistory: { [String(NIFTY_TOKEN)]: turnedHere } }),
+      ).toEqual([]);
     } finally {
       await rm(savedDay, { force: true });
       vi.useRealTimers();

@@ -124,6 +124,11 @@ export type OpenPosition = {
   riderStrongDay?: boolean;
   /** Lots bought; absent means 1 (`lotSize` already holds the units). */
   lots?: number;
+  /**
+   * Bought when NIFTY turned again at a level where it had turned before (turnLevels.ts). For a bot
+   * trade the 15-minute trend may still point the other way, so that does not sell it.
+   */
+  reversal?: boolean;
   /** Bot trades: the analyst zone ahead at the buy, where the trade is sold. Absent: none. */
   levelTarget?: LevelTarget;
   /**
@@ -540,8 +545,8 @@ export function decideEntry(
  * index move without one), the ₹ take-profit, the profit floor (₹ profit lock, break-even lock,
  * stepped trailing stop, tighter at a big level on cycle checks), time stop; then (cycle only,
  * after the minimum hold) trend reversal (the 15-minute trend in pullback mode, the votes
- * otherwise) and major news while losing. The stop on the option price is not here: it is the
- * stop-loss order in `checkStopOrder`.
+ * otherwise; never for a reversal trade) and major news while losing. The stop on the option
+ * price is not here: it is the stop-loss order in `checkStopOrder`.
  */
 export function checkPositionExit(
   input: {
@@ -626,7 +631,7 @@ export function checkPositionExit(
         ? reading.chart?.higherTrend === (direction > 0 ? 'down' : 'up')
         : (reading.votes.averagePrice === -direction && reading.votes.trend === -direction) ||
           reading.score * direction <= -params.reversalScore;
-    if (reversed) {
+    if (reversed && !position.reversal) {
       return { action: 'EXIT', reason: 'trend-reversal' };
     }
     if (reading.newsLevel === 'high' && pnlPct < 0) {

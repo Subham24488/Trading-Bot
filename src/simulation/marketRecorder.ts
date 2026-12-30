@@ -20,6 +20,7 @@ import {
   MACRO_QUERIES,
   MIN_DAYS_TO_EXPIRY,
   VIX_KEY,
+  monthHistoryFrom,
   spotKey,
 } from '../services/LiveMarketFeed.js';
 import { DEFAULT_STRATEGY } from '../strategy/params.js';
@@ -63,6 +64,12 @@ export type MarketRecording = {
   series: RecordedSeries[];
   /** Futures 5-minute bars with OI by token, from FUTURES_LOOKBACK_DAYS before the date. */
   fiveMinuteBars: Record<string, IntradayBar[]>;
+  /**
+   * NIFTY's 1-minute bars by token, from the week before the month up to the day before the date,
+   * for the levels where it turned (turnLevels.ts). Recordings from before 2026-12-30 have none,
+   * and their replays trade without those levels.
+   */
+  minuteHistory?: Record<string, IntradayBar[]>;
   /** Daily bars by token, up to and including the date. */
   dailyBars: Record<string, DailyBar[]>;
   headlines: SymbolNews[];
@@ -184,6 +191,22 @@ export async function recordMarketDay(input: {
       `No market data for ${missing.join(', ')} on ${date}; it was not a trading day or is outside Kite's history.`,
       422,
     );
+  }
+
+  const minuteHistory: Record<string, IntradayBar[]> = {};
+  const nifty = underlyings.find((row) => row.tradingsymbol === 'NIFTY');
+  if (nifty) {
+    try {
+      minuteHistory[String(nifty.instrumentToken)] = await kite.getMinuteCandles(
+        nifty.instrumentToken,
+        `${monthHistoryFrom(date)} 00:00:00`,
+        `${addCalendarDays(date, -1)} 23:59:59`,
+        { includeOi: false },
+      );
+    } catch (error: unknown) {
+      input.logger.warn({ err: error }, 'Simulation: NIFTY candles of the month failed.');
+      gaps.push('NIFTY 1-minute candles of the month unavailable');
+    }
   }
 
   await record(VIX_KEY, VIX_TOKEN, { oi: false });
@@ -319,6 +342,7 @@ export async function recordMarketDay(input: {
     instruments: { NFO: nfoRows, CDS: cdsRows, MCX: mcxRows },
     series,
     fiveMinuteBars,
+    minuteHistory,
     dailyBars,
     headlines,
     dataGaps: gaps,

@@ -105,3 +105,26 @@ export function steppingBars(
   }
   return fiveMinuteBars(ymd, from, specs);
 }
+
+/**
+ * A day of 1-minute candles, each flat at its price: straight from `from` to `turn` by the middle of
+ * the day, then straight to `to` by its end. A full session has 375 of them.
+ */
+export function turningDay(
+  ymd: string,
+  from: number,
+  turn: number,
+  to: number,
+  minutes = 375,
+): IntradayBar[] {
+  const start = ist(ymd, '09:15').getTime();
+  const middle = Math.floor(minutes / 2);
+  return Array.from({ length: minutes }, (_, minute) => {
+    const price =
+      minute <= middle
+        ? from + ((turn - from) * minute) / middle
+        : turn + ((to - turn) * (minute - middle)) / (minutes - 1 - middle);
+    const t = new Date(start + minute * 60_000).toISOString();
+    return { t, o: price, h: price, l: price, c: price, v: 0 };
+  });
+}

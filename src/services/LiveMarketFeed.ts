@@ -57,6 +57,8 @@ export const CHAIN_WINGS = 5;
 export const MIN_DAYS_TO_EXPIRY = 1;
 export const FUTURES_LOOKBACK_DAYS = 7;
 export const DAILY_LOOKBACK_DAYS = 45;
+/** `monthMinuteBars` starts this many days before the 1st: how the index came to its levels. */
+const MONTH_LOOKBACK_DAYS = 7;
 const INDEX_NEWS_WINDOW_MS = 2 * 60 * 60_000;
 const MACRO_NEWS_WINDOW_MS = 3 * 60 * 60_000;
 /** Macro headlines move slowly; they are re-fetched at most this often. */
@@ -71,6 +73,11 @@ export const MACRO_QUERIES = [
 
 export function spotKey(row: IndexUnderlying): string {
   return `${row.exchange}:${row.kiteQuoteSymbol}`;
+}
+
+/** The first day (YYYY-MM-DD) of the 1-minute candles behind a month's turn levels. */
+export function monthHistoryFrom(ymd: string): string {
+  return addCalendarDays(`${ymd.slice(0, 7)}-01`, -MONTH_LOOKBACK_DAYS);
 }
 
 function readQuote(quotes: Record<string, MarketQuote>, key: string): MarketQuote | undefined {
@@ -125,6 +132,9 @@ export class LiveMarketFeed {
       contracts: new Map<string, { contracts: NfoOptionContract[]; expiries: IndexExpiry[] }>(),
       /** Futures bars from earlier days by instrument token; only today's bars are re-fetched. */
       futuresHistory: new Map<number, IntradayBar[]>(),
+      /** The month's 1-minute index candles from earlier days, and whether they were missing. */
+      monthHistory: new Map<IndexOptionName, IntradayBar[]>(),
+      monthHistoryMissing: false,
     };
   }
 
@@ -335,6 +345,47 @@ export class LiveMarketFeed {
       this.logger.warn(
         { err: error, symbol },
         'Option 1-minute candles failed; the stop-loss order is checked on the quote alone.',
+      );
+      return [];
+    }
+  }
+
+  /**
+   * The index's finished 1-minute candles since the week before this month began, oldest first, for
+   * the levels where it turned (turnLevels.ts). Earlier days are read once a day, then only today's
+   * candles are asked for. Empty when they cannot be read; the next call tries again.
+   */
+  public async monthMinuteBars(index: IndexOptionName, now: Date): Promise<IntradayBar[]> {
+    const token = loadIndexUnderlyings().find(
+      (row) => row.tradingsymbol === index,
+    )?.instrumentToken;
+    if (token === undefined) {
+      return [];
+    }
+    const today = istDayStart(now);
+    const history = this.day.monthHistory.get(index);
+    try {
+      const bars = await this.kite.getMinuteCandles(
+        token,
+        history ? formatIstWallClock(today) : `${monthHistoryFrom(istClock(now).ymd)} 00:00:00`,
+        formatIstWallClock(now),
+      );
+      const isToday = (bar: IntradayBar) => Date.parse(bar.t) >= today.getTime();
+      const earlier = history ?? bars.filter((bar) => !isToday(bar));
+      if (earlier.length > 0) {
+        this.day.monthHistory.set(index, earlier);
+      } else if (!this.day.monthHistoryMissing) {
+        this.day.monthHistoryMissing = true;
+        this.logger.warn(
+          { index },
+          'No 1-minute candles from earlier days; trading without the levels where the index turned.',
+        );
+      }
+      return completedBars([...earlier, ...bars.filter(isToday)], 1, now);
+    } catch (error: unknown) {
+      this.logger.warn(
+        { err: error, index },
+        'Index 1-minute candles failed; this check trades without the levels where the index turned.',
       );
       return [];
     }

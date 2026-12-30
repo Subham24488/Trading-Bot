@@ -1,7 +1,9 @@
-# Zone reversals and the analyst-level sale
+# Zone reversals, level reversals and the analyst-level sale
 
 Two uses of the weekly analyst levels: an entry for sideways markets (below), and selling bot
-trades at the levels ([Analyst-level sale](#analyst-level-sale-bot-trades-only)).
+trades at the levels ([Analyst-level sale](#analyst-level-sale-bot-trades-only)). The bot's
+[reversal trades where NIFTY already turned](#reversal-trades-where-nifty-already-turned) find their
+levels in this month's prices.
 
 ## Zone reversals
 
@@ -30,6 +32,34 @@ setting: `zoneReversal` in [src/strategy/params.ts](../src/strategy/params.ts); 
   and carries `entry.zone` in the snapshot. A SKIP on a flat trend ends with a "Zone check: …"
   sentence.
 - **Off:** `zoneReversal: null` in `DEFAULT_STRATEGY`.
+
+## Reversal trades where NIFTY already turned
+
+A bot entry since 2026-12-30. Code: [src/strategy/turnLevels.ts](../src/strategy/turnLevels.ts);
+settings: `botReversals` and `turnLevels` in [src/strategy/params.ts](../src/strategy/params.ts).
+
+- **The level:** NIFTY is within 25 points of two or more highs where it turned down this month, or
+  of two or more lows where it turned up. What counts as a turn is in
+  [vwap-rider.md](vwap-rider.md#rules). Where it has both there is no side to wait for.
+- **The trade:** at a check without an open trade NIFTY stood at such a level, and within 2 hours it
+  has moved 50 points away: down from the highs, then a put; up from the lows, then a call. The
+  newest such check counts, and each turn is bought once.
+- **Order:** it is looked for last at every cycle (every 5 minutes): after the rider, the bot's own
+  entry and the zone reversals above. Those stay as they are, so the bot may still buy a call itself
+  where the rider is held back.
+- **Contract, stop and limits:** the bot's own: 1 lot, the option priced nearest ₹300, ₹10 stop,
+  9:30–13:25 with the break, 3 trades and 3 losses a day, the 10-minute cooldown.
+- **Exits:** the bot's own, but not the trend-reversal exit: such a trade starts against the
+  15-minute trend and would be sold at once.
+- **Missing data:** if NIFTY's 1-minute candles cannot be read, there are no such trades and a
+  warning is logged. Recordings from before 2026-12-30 do not have the month's candles.
+- **Records:** a bot trade (`setup: 'bot'`) whose BUY says why and carries `entry.reversal`. The turn
+  waited for is stored with every row (`waitingReversals`), so a restart keeps it.
+- **Off:** `botReversals: false` in `DEFAULT_STRATEGY`.
+
+Backtest (70 sessions, 16 Sep – 29 Dec, real option prices, 1 lot, after charges): bot alone
++₹58,566 (75 of 157 won) against +₹51,879 (71 of 154 won); 14 reversal trades, 9 won. With the rider
+on: 11 reversal trades, 6 won, +₹10,184.
 
 ## Analyst-level sale (bot trades only)
 

@@ -136,6 +136,7 @@ import {
   describeRiderBuy,
   describeRiderHold,
   describeSkip,
+  describeTurnLevelSkip,
   describeUnrestorableExit,
   describeZoneSkip,
 } from '../strategy/rationale.js';
@@ -158,6 +159,13 @@ import {
 } from '../strategy/vwapRider.js';
 import { readIndex, SIGNAL_NAMES, type IndexReading } from '../strategy/signals.js';
 import type { TrendDay } from '../strategy/trendDay.js';
+import {
+  findTurnLevels,
+  reversalDue,
+  turnAgainst,
+  type TurnLevel,
+  type WaitingReversal,
+} from '../strategy/turnLevels.js';
 import {
   parseDecisionSnapshot,
   SNAPSHOT_SCHEMA,
@@ -206,6 +214,15 @@ export type LlmTradeAdvisorOptions = {
 
 /** The stop-loss order is checked this often between cycles. */
 const MONITOR_INTERVAL_MS = 15_000;
+
+/** The bot's hours, daily limits and wait after a sale also hold back its reversal trades. */
+const REVERSAL_GATES: readonly GateId[] = [
+  'entry-window',
+  'daily-trade-limit',
+  'daily-loss-limit',
+  'day-in-profit',
+  'cooldown',
+];
 
 /** Window searched for the last 5-minute bar before the square-off of a stale position. */
 const SQUARE_OFF_LOOKBACK_MS = 30 * 60_000;
@@ -341,6 +358,14 @@ export class LlmTradeAdvisorService {
    * today's stored decisions on the first cycle of a day, so a restart keeps it.
    */
   private trendDays: { ymd: string; byIndex: Partial<Record<string, TrendDay>> } | null = null;
+  /**
+   * The turns the rider and the bot wait for today (turnLevels.ts). Stored with every decision and
+   * read back with today's rows, so a restart keeps them.
+   */
+  private waitingReversals: { rider: WaitingReversal | null; bot: WaitingReversal | null } = {
+    rider: null,
+    bot: null,
+  };
   /** Analyst levels for zone reversals: given, or read from the file once a day. */
   private readonly givenAnalystLevels: AnalystLevels | undefined;
   private analystLevels: { ymd: string; levels: AnalystLevels } | null = null;
@@ -962,6 +987,7 @@ export class LlmTradeAdvisorService {
     this.sessionStartPayload = { instruments: [] };
     this.dayRows = null;
     this.trendDays = null;
+    this.waitingReversals = { rider: null, bot: null };
     this.running = true;
     this.loopGeneration += 1;
     const generation = this.loopGeneration;
@@ -1071,6 +1097,7 @@ export class LlmTradeAdvisorService {
     this.decisionIndexes = input.indexes.length > 0 ? [...input.indexes] : [...INDEX_OPTION_NAMES];
     this.dayRows = null;
     this.trendDays = null;
+    this.waitingReversals = { rider: null, bot: null };
     await this.restoreOpenTrades();
     await this.runDecisionCycle();
     const nextSlot = () => {
@@ -1190,12 +1217,16 @@ export class LlmTradeAdvisorService {
     now: Date,
   ): Promise<number> {
     const rows = await this.todayRows(now);
-    const riderNote = await this.lookForRiderEntry(view, readings, now, rows);
+    const riderNote =
+      (await this.lookForRiderEntry(view, readings, now, rows)) ??
+      (await this.lookForRiderReversal(view, readings, now));
     if (typeof riderNote === 'number') {
       return riderNote;
     }
     const day = summarizeDay(rows, now);
     const entry = decideEntry({ now, readings, day, vixPct: view.backdrop.vixPct }, this.params);
+    const waiting = this.waitingReversals.bot;
+    await this.noteBotReversal(view, now);
     if (entry.action === 'SKIP') {
       // A flat 15-minute trend gives the bot no side; a zone reversal may still trade.
       const zoneNote = entry.reading
@@ -1203,6 +1234,10 @@ export class LlmTradeAdvisorService {
         : null;
       if (typeof zoneNote === 'number') {
         return zoneNote;
+      }
+      const reversal = await this.lookForBotReversal(waiting, view, readings, now, entry.blockedBy);
+      if (reversal !== null) {
+        return reversal;
       }
       const detail = joinNotes(riderNote, zoneNote);
       return this.storeSkip({
@@ -1298,34 +1333,7 @@ export class LlmTradeAdvisorService {
     if (zone.action === 'SKIP') {
       return describeZoneSkip(zone, reading.index);
     }
-    const chart = reading.chart;
-    const chartPlan = chart?.plans[zone.side];
-    const { candidates } =
-      data.spot !== null
-        ? buildCandidates(
-            {
-              chain: data.chain,
-              index: reading.index,
-              side: zone.side,
-              spot: data.spot,
-              step: data.step,
-              todayYmd: view.todayYmd,
-              indexDaily: view.indexDaily[reading.index] ?? [],
-              ...(chart && chartPlan
-                ? {
-                    plan: {
-                      stopSpot: chartPlan.stopSpot,
-                      targetSpot: chartPlan.targetSpot,
-                      riskPoints: chartPlan.riskPoints,
-                      rewardPoints: chartPlan.rewardPoints,
-                      atr: chart.atr,
-                    },
-                  }
-                : {}),
-            },
-            this.params,
-          )
-        : { candidates: [] };
+    const candidates = this.reversalCandidates(view, reading, zone.side);
     if (candidates.length === 0) {
       return `Zone check: ${reading.index} is at a ${zone.zone.kind} zone and turned, but no option passed the checks.`;
     }
@@ -1337,6 +1345,100 @@ export class LlmTradeAdvisorService {
       candidates,
       zone: { zone: zone.zone, pattern: zone.pattern },
     });
+  }
+
+  /** The options a zone or level reversal of the bot may buy, best first, with the chart's plan. */
+  private reversalCandidates(
+    view: MarketView,
+    reading: IndexReading,
+    side: OptionSide,
+  ): ContractCandidate[] {
+    const data = view.indexes.find((item) => item.index === reading.index);
+    if (!data || data.spot === null) {
+      return [];
+    }
+    const chart = reading.chart;
+    const chartPlan = chart?.plans[side];
+    return buildCandidates(
+      {
+        chain: data.chain,
+        index: reading.index,
+        side,
+        spot: data.spot,
+        step: data.step,
+        todayYmd: view.todayYmd,
+        indexDaily: view.indexDaily[reading.index] ?? [],
+        ...(chart && chartPlan
+          ? {
+              plan: {
+                stopSpot: chartPlan.stopSpot,
+                targetSpot: chartPlan.targetSpot,
+                riskPoints: chartPlan.riskPoints,
+                rewardPoints: chartPlan.rewardPoints,
+                atr: chart.atr,
+              },
+            }
+          : {}),
+      },
+      this.params,
+    ).candidates;
+  }
+
+  /** The levels where NIFTY turned this month; none when its price history cannot be read. */
+  private async turnLevels(now: Date): Promise<TurnLevel[]> {
+    const bars = await this.feed.monthMinuteBars('NIFTY', now);
+    return findTurnLevels(bars, istClock(now).ymd, this.params.turnLevels);
+  }
+
+  /**
+   * Notes for the bot when NIFTY stands where it turned before this month, down or up. The newest
+   * such place counts; after the bot's last entry time there is nothing left to wait for.
+   */
+  private async noteBotReversal(view: MarketView, now: Date): Promise<void> {
+    const { minute } = istClock(now);
+    const spot = view.spots.NIFTY;
+    if (!this.params.botReversals || spot === undefined || minute > this.params.lastEntryMinute) {
+      return;
+    }
+    const levels = await this.turnLevels(now);
+    const down = turnAgainst(levels, 'CE', spot, minute, this.params.turnLevels);
+    const up = turnAgainst(levels, 'PE', spot, minute, this.params.turnLevels);
+    // Where it turned both ways there is no side to wait for.
+    if (!down !== !up) {
+      this.waitingReversals.bot = down ?? up;
+    }
+  }
+
+  /**
+   * After the bot's own entry and the zone rule skipped: buys the turn an earlier check waited for
+   * (`waiting`) once NIFTY has made it, within the bot's hours and limits. Returns the rows stored,
+   * or null when it does not buy.
+   */
+  private async lookForBotReversal(
+    waiting: WaitingReversal | null,
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+    botBlockedBy: readonly GateId[],
+  ): Promise<number | null> {
+    const reading = readings.find((item) => item.index === 'NIFTY');
+    const spot = view.spots.NIFTY;
+    if (
+      !this.params.botReversals ||
+      waiting === null ||
+      !reading?.chart ||
+      spot === undefined ||
+      botBlockedBy.some((gate) => REVERSAL_GATES.includes(gate)) ||
+      !reversalDue(waiting, spot, istClock(now).minute, this.params.turnLevels)
+    ) {
+      return null;
+    }
+    const candidates = this.reversalCandidates(view, reading, waiting.side);
+    if (candidates.length === 0) {
+      return null;
+    }
+    this.waitingReversals.bot = null;
+    return this.storeBuy({ view, readings, now, reading, candidates, reversal: waiting });
   }
 
   /** This week's analyst levels; a missing or broken file means open-interest zones only. */
@@ -1361,7 +1463,7 @@ export class LlmTradeAdvisorService {
   /**
    * Flat book: the VWAP rider (vwapRider.ts) gets the first look at its check time. Returns the
    * rows stored for its BUY; when it does not buy, the bot's own entry check runs, and a string
-   * says why for the SKIP text (only when the big stocks stopped it; otherwise null).
+   * says why for the SKIP text (only when a turn level or the big stocks stopped it, else null).
    */
   private async lookForRiderEntry(
     view: MarketView,
@@ -1379,6 +1481,41 @@ export class LlmTradeAdvisorService {
       this.params,
     );
     return this.buyForRider(decision, view, readings, now);
+  }
+
+  /**
+   * Flat book, after a rider trade was held back where NIFTY had turned before (`buyForRider`):
+   * once NIFTY has turned there again, the rider buys that side instead. One try for each trade held
+   * back, so the rider still makes two trades a day at most. Returns the rows stored, or null.
+   */
+  private async lookForRiderReversal(
+    view: MarketView,
+    readings: IndexReading[],
+    now: Date,
+  ): Promise<number | string | null> {
+    const { rider, turnLevels } = this.params;
+    const waiting = this.waitingReversals.rider;
+    const reading = readings.find((item) => item.index === 'NIFTY');
+    const spot = view.spots.NIFTY;
+    if (
+      !rider.enabled ||
+      !rider.blockAtTurnLevels ||
+      waiting === null ||
+      !reading ||
+      spot === undefined ||
+      !reversalDue(waiting, spot, istClock(now).minute, turnLevels)
+    ) {
+      return null;
+    }
+    this.waitingReversals.rider = null;
+    return this.buyForRider(
+      { action: 'BUY', index: 'NIFTY', side: waiting.side, reading },
+      view,
+      readings,
+      now,
+      undefined,
+      waiting,
+    );
   }
 
   /**
@@ -1408,8 +1545,10 @@ export class LlmTradeAdvisorService {
 
   /**
    * Buys what the rider decided. `firstTrade`: its first trade of the day, still open, when this is
-   * the second. Returns the rows stored; when it does not buy, a string says why for the SKIP text
-   * (only when the big stocks stopped it; otherwise null).
+   * the second. `reversal`: the turn it waited for, when this trade is bought on it; the turn
+   * levels and the big stocks are then not checked. Returns the rows stored; when it does not buy,
+   * a string says why for the SKIP text (only when a turn level or the big stocks stopped it, else
+   * null).
    */
   private async buyForRider(
     decision: RiderEntryDecision,
@@ -1417,6 +1556,7 @@ export class LlmTradeAdvisorService {
     readings: IndexReading[],
     now: Date,
     firstTrade?: OpenTrade,
+    reversal?: WaitingReversal,
   ): Promise<number | string | null> {
     const noTrade = `VWAP rider: no ${firstTrade ? 'second ' : ''}trade.`;
     if (decision.action === 'SKIP') {
@@ -1425,8 +1565,17 @@ export class LlmTradeAdvisorService {
       }
       return null;
     }
-    const params = firstTrade ? secondTradeParams(this.params) : this.params;
+    const params = firstTrade || reversal?.second ? secondTradeParams(this.params) : this.params;
     const data = view.indexes.find((item) => item.index === decision.index);
+    const turn = reversal ? null : await this.riderTurnAgainst(decision, view, now);
+    if (turn !== null) {
+      this.waitingReversals.rider = firstTrade ? { ...turn, second: true } : turn;
+      this.logger.info(
+        { reason: 'turn-level', index: decision.index, side: decision.side, turns: turn.turns },
+        noTrade,
+      );
+      return describeTurnLevelSkip(turn, this.params);
+    }
     const reading = readings.find((item) => item.index === decision.index);
     const { candidates, rejected } =
       data && data.spot !== null
@@ -1453,12 +1602,9 @@ export class LlmTradeAdvisorService {
       );
       return null;
     }
-    const bigStocksPct = await this.loadBigStocksPct(
-      decision.index,
-      decision.side,
-      now,
-      params.rider.checkMinute,
-    );
+    const bigStocksPct = reversal
+      ? null
+      : await this.loadBigStocksPct(decision.index, decision.side, now, params.rider.checkMinute);
     if (bigStocksPct !== null && bigStocksAgainst(bigStocksPct, this.params)) {
       this.logger.info(
         { reason: 'big-stocks-against', index: decision.index, side: decision.side, bigStocksPct },
@@ -1487,7 +1633,22 @@ export class LlmTradeAdvisorService {
       strongDayReasons,
       bigStocksPct,
       ...(firstTrade ? { firstTrade } : {}),
+      ...(reversal ? { reversal } : {}),
     });
+  }
+
+  /** Set when NIFTY stands where it already turned against the rider's trade this month, else null. */
+  private async riderTurnAgainst(
+    decision: { index: IndexOptionName; side: OptionSide },
+    view: MarketView,
+    now: Date,
+  ): Promise<WaitingReversal | null> {
+    const spot = view.spots.NIFTY;
+    if (!this.params.rider.blockAtTurnLevels || decision.index !== 'NIFTY' || spot === undefined) {
+      return null;
+    }
+    const levels = await this.turnLevels(now);
+    return turnAgainst(levels, decision.side, spot, istClock(now).minute, this.params.turnLevels);
   }
 
   /**
@@ -1527,16 +1688,19 @@ export class LlmTradeAdvisorService {
     return this.trendDays!.byIndex;
   }
 
-  /** Today's rows for the daily limits, and today's trend days, read once a day. */
+  /** Today's rows for the daily limits, trend days and waiting reversals, read once a day. */
   private async todayRows(now: Date): Promise<DayRow[]> {
     const ymd = istClock(now).ymd;
     if (this.dayRows?.ymd !== ymd || this.trendDays?.ymd !== ymd) {
       const stored = await findDecisionsSince(istDayStart(now), this.simulationId);
       const trendDays: Partial<Record<string, TrendDay>> = {};
+      this.waitingReversals = { rider: null, bot: null };
       this.dayRows = {
         ymd,
         rows: stored.map((row) => {
           const snapshot = parseDecisionSnapshot(row.marketSnapshot);
+          // The newest row knows which turns were still waited for.
+          this.waitingReversals = snapshot?.waitingReversals ?? { rider: null, bot: null };
           for (const reading of snapshot?.readings ?? []) {
             if (reading.trendDay && !trendDays[reading.index]) {
               trendDays[reading.index] = reading.trendDay;
@@ -2018,6 +2182,7 @@ export class LlmTradeAdvisorService {
       setup: buySnapshot?.entry?.setup ?? bought?.setup ?? 'bot',
       ...(buySnapshot?.entry?.riderStrongDay ? { riderStrongDay: true } : {}),
       ...(boughtLots > 1 ? { lots: boughtLots } : {}),
+      ...(buySnapshot?.entry?.reversal ? { reversal: true } : {}),
       // A bot trade keeps the analyst zone where it is sold.
       ...(buySnapshot?.entry?.levelTarget ? { levelTarget: buySnapshot.entry.levelTarget } : {}),
       // A VWAP rider trade keeps its option wall from the last review until the next one reads it.
@@ -2106,6 +2271,8 @@ export class LlmTradeAdvisorService {
     firstTrade?: OpenTrade;
     /** Zone reversal only (a bot trade): the zone and the candle that turned at it. */
     zone?: { zone: Zone; pattern: CandlePatternName };
+    /** Reversal trade only, the rider's or the bot's: the turn it waited for. */
+    reversal?: WaitingReversal;
   }): Promise<number> {
     // Only the rider's second trade is bought beside another, and only beside its first one.
     const other = this.openTrades.find((trade) => trade !== input.firstTrade);
@@ -2120,7 +2287,8 @@ export class LlmTradeAdvisorService {
     }
     const setup = input.setup ?? 'bot';
     const rider = setup === 'vwap-rider';
-    const riderParams = input.firstTrade ? secondTradeParams(this.params) : this.params;
+    const riderParams =
+      input.firstTrade || input.reversal?.second ? secondTradeParams(this.params) : this.params;
     const onlyOne = input.candidates.length === 1;
     const pickedBy = onlyOne ? 'only-candidate' : 'top-ranked';
     const fillPrice = candidate.ask;
@@ -2179,6 +2347,7 @@ export class LlmTradeAdvisorService {
       setup,
       ...(rider ? { riderStrongDay: input.riderStrongDay === true } : {}),
       ...(lots > 1 ? { lots } : {}),
+      ...(input.reversal ? { reversal: true } : {}),
       ...(levelTarget ? { levelTarget } : {}),
       ...(rider && this.params.rider.wallExit !== null ? { wallTarget } : {}),
       // The stop-loss order is placed the moment the buy fills.
@@ -2209,6 +2378,7 @@ export class LlmTradeAdvisorService {
             wallTarget,
             bigStocksPct: input.bigStocksPct ?? null,
             ...(input.firstTrade ? { firstTradeAt: input.firstTrade.enteredAt } : {}),
+            ...(input.reversal ? { reversal: input.reversal } : {}),
             params: riderParams,
           })
         : describeBuy({
@@ -2219,8 +2389,13 @@ export class LlmTradeAdvisorService {
             candidateCount: input.candidates.length,
             params: this.params,
             ...(input.zone ? { zone: input.zone } : {}),
+            ...(input.reversal ? { reversal: input.reversal } : {}),
             ...(levelTarget ? { levelTarget } : {}),
           });
+    if (rider) {
+      // Bought after all, on a restart inside the check time: no turn to wait for any more.
+      this.waitingReversals.rider = null;
+    }
     const meta: DecisionMeta = {
       confidence: Math.abs(input.reading.score) / SIGNAL_NAMES.length,
     };
@@ -2269,6 +2444,7 @@ export class LlmTradeAdvisorService {
             ...(input.zone ? { zone: { ...input.zone.zone, pattern: input.zone.pattern } } : {}),
             ...(levelTarget ? { levelTarget } : {}),
             ...(wallTarget !== null ? { wallTarget } : {}),
+            ...(input.reversal ? { reversal: input.reversal } : {}),
           },
           position: this.positionSnapshot(position, input.now, candidate.ltp),
           fees: { totalInr: feeInr, lotSize: quantity },
@@ -2313,6 +2489,7 @@ export class LlmTradeAdvisorService {
       ...(levelTarget
         ? { analystLevel: `${levelTarget.kind} ${levelTarget.low}–${levelTarget.high}` }
         : {}),
+      ...(input.reversal ? { reversal: input.reversal } : {}),
       score: input.reading.score,
       ...(plan
         ? {
@@ -2727,6 +2904,9 @@ export class LlmTradeAdvisorService {
       ...(input.position ? { position: input.position } : {}),
       ...(input.exit ? { exit: input.exit } : {}),
       ...(input.fees ? { fees: input.fees } : {}),
+      ...(this.waitingReversals.rider || this.waitingReversals.bot
+        ? { waitingReversals: { ...this.waitingReversals } }
+        : {}),
       dataGaps: input.view?.dataGaps ?? [],
     };
   }

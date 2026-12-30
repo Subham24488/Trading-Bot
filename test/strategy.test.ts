@@ -1194,6 +1194,24 @@ describe('checkPositionExit with the ₹10-step profit ratchet and pullback rule
     const turned = reading({ chart: chartRead({ higherTrend: 'up' }) });
     expect(at('11:15', 118, turned)).toEqual({ action: 'EXIT', reason: 'trend-reversal' });
   });
+
+  it('does not sell a reversal trade for the 15-minute trend, but for every other reason', () => {
+    const reversal = (time: string, price: number, spot: number, news: 'none' | 'high' = 'none') =>
+      checkPositionExit(
+        {
+          now: ist('2026-11-13', time),
+          position: { ...position, reversal: true },
+          price,
+          spot,
+          reading: reading({ chart: chartRead({ higherTrend: 'up' }), newsLevel: news }),
+        },
+        current,
+      );
+    expect(reversal('11:15', 118, 25_200)).toEqual({ action: 'HOLD' });
+    expect(reversal('11:15', 118, 25_260)).toEqual({ action: 'EXIT', reason: 'chart-stop' });
+    expect(reversal('11:15', 118, 25_200, 'high')).toEqual({ action: 'EXIT', reason: 'news-risk' });
+    expect(reversal('15:15', 118, 25_200)).toEqual({ action: 'EXIT', reason: 'square-off' });
+  });
 });
 
 describe('entry limits with the defaults (2026-11-23)', () => {

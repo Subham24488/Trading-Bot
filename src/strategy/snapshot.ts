@@ -50,6 +50,15 @@ const entryPlanSchema = z.object({
   targetProfitInr: nullableNumber.optional(),
 });
 
+/** A turn waited for where NIFTY had turned before (turnLevels.ts `WaitingReversal`). */
+const waitingReversalSchema = z.object({
+  side: sideSchema,
+  from: z.number(),
+  minute: z.number(),
+  turns: z.array(z.number()),
+  second: z.literal(true).optional(),
+});
+
 /**
  * Structured market snapshot stored with every rules-based decision (`marketSnapshot` column).
  * The decision loop writes it; the session review reads it back.
@@ -164,6 +173,8 @@ export const decisionSnapshotSchema = z.object({
       wallTarget: z.number().optional(),
       /** VWAP rider BUY: % of NIFTY's biggest stocks (by weight) that had moved the trade's way. */
       bigStocksPct: z.number().optional(),
+      /** Reversal BUY, the rider's or the bot's: the turn it had waited for. */
+      reversal: waitingReversalSchema.optional(),
     })
     .optional(),
   position: z
@@ -209,6 +220,10 @@ export const decisionSnapshotSchema = z.object({
     })
     .optional(),
   fees: z.object({ totalInr: z.number(), lotSize: z.number() }).optional(),
+  /** The turns the rider and the bot wait for, so a restart keeps them; absent without any. */
+  waitingReversals: z
+    .object({ rider: waitingReversalSchema.nullable(), bot: waitingReversalSchema.nullable() })
+    .optional(),
   dataGaps: z.array(z.string()),
 });
 

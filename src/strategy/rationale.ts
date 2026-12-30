@@ -19,6 +19,7 @@ import {
 import { pctChange, type CandlePatternName, type OptionSide } from './indicators.js';
 import type { StrategyParams } from './params.js';
 import type { IndexReading } from './signals.js';
+import type { WaitingReversal } from './turnLevels.js';
 import {
   inRiderMinHold,
   riderExtraChecks,
@@ -331,6 +332,8 @@ export function describeBuy(input: {
   params: StrategyParams;
   /** A zone reversal (zoneReversal.ts): the zone and the candle that turned at it. */
   zone?: { zone: Zone; pattern: CandlePatternName };
+  /** A reversal trade (turnLevels.ts): the turn it waited for. */
+  reversal?: WaitingReversal;
   /** The analyst zone ahead, where the trade is sold (analystLevelExit.ts). */
   levelTarget?: LevelTarget;
 }): string {
@@ -341,7 +344,11 @@ export function describeBuy(input: {
       : '';
   const direction = candidate.side === 'CE' ? 'rise' : 'fall';
   const chartPlan = input.reading.chart?.plans[candidate.side];
-  const zoneWhy = input.zone ? zoneTurnText(input.reading, candidate.side, input.zone) : null;
+  const turnWhy = input.zone
+    ? zoneTurnText(input.reading, candidate.side, input.zone)
+    : input.reversal
+      ? `Why: ${turnMadeText(input.reversal, params)}, so we bet on that turn. `
+      : null;
   const opening =
     `Bought 1 lot (${candidate.lotSize} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
     `at ${formatIstTime(input.now)}, betting that ${candidate.index} will ${direction}. `;
@@ -354,7 +361,7 @@ export function describeBuy(input: {
   if (candidate.plan && chartPlan) {
     return finish(
       opening +
-        (zoneWhy ??
+        (turnWhy ??
           `Why: ${joinReasons(supportingReasons(input.reading, candidate.side, 3))}. ` +
             chartText(input.reading, candidate.side, params)) +
         `${pick} ` +
@@ -378,7 +385,7 @@ export function describeBuy(input: {
   const indexStop = indexStopText(candidate.index, candidate.side, input.reading.spot, params);
   return finish(
     opening +
-      (zoneWhy ??
+      (turnWhy ??
         `Why: ${joinReasons(supportingReasons(input.reading, candidate.side))}. ` +
           roomText(input.reading, candidate.side, params)) +
       `${pick} ` +
@@ -459,6 +466,39 @@ export function describeZoneSkip(decision: ZoneDecision, index: string): string 
     default:
       return null;
   }
+}
+
+/** "3 levels where it already turned down this month (25,429, 25,471 and 25,472)". */
+function turnLevelsText(turn: WaitingReversal): string {
+  const prices = [...turn.turns].sort((a, b) => a - b).map((price) => wholeNumber.format(price));
+  return (
+    `${prices.length} levels where it already turned ${turn.side === 'PE' ? 'down' : 'up'} this month ` +
+    `(${prices.slice(0, -1).join(', ')} and ${prices.at(-1)})`
+  );
+}
+
+/**
+ * "NIFTY stood at 25,452 at 10:00 AM, near 3 levels where it already turned down this month (…),
+ * and has fallen at least 50 points since". `then`: what the rider did there, put before the "and".
+ */
+function turnMadeText(turn: WaitingReversal, params: StrategyParams, then = ''): string {
+  return (
+    `NIFTY stood at ${wholeNumber.format(turn.from)} at ${formatClockTime(turn.minute)}, ` +
+    `near ${turnLevelsText(turn)}${then}, and has ${turn.side === 'PE' ? 'fallen' : 'risen'} ` +
+    `at least ${params.turnLevels.reversalPoints} points since`
+  );
+}
+
+/** For the SKIP text: why the rider did not buy where NIFTY had turned before, and what it waits for. */
+export function describeTurnLevelSkip(turn: WaitingReversal, params: StrategyParams): string {
+  const { nearPoints, reversalPoints, reversalMinutes } = params.turnLevels;
+  const [heldBack, move, other] =
+    turn.side === 'PE' ? ['call', 'falls', 'put'] : ['put', 'rises', 'call'];
+  return (
+    `The rider did not buy a ${heldBack}: NIFTY (${wholeNumber.format(turn.from)}) is within ` +
+    `${nearPoints} points of ${turnLevelsText(turn)}. If it ${move} ${reversalPoints} points by ` +
+    `${formatClockTime(turn.minute + reversalMinutes)}, the rider buys a ${other} instead.`
+  );
 }
 
 /**
@@ -595,6 +635,8 @@ export function describeRiderBuy(input: {
   bigStocksPct?: number | null;
   /** When the rider's first trade, still open, was bought; only for its second trade. */
   firstTradeAt?: Date;
+  /** A reversal trade (turnLevels.ts): the turn it waited for after a trade was held back. */
+  reversal?: WaitingReversal;
 }): string {
   const { candidate, fillPrice, params } = input;
   const above = candidate.side === 'CE';
@@ -645,10 +687,13 @@ export function describeRiderBuy(input: {
   const besideText = input.firstTradeAt
     ? `, beside the open ${formatIstTime(input.firstTradeAt)} trade,`
     : '';
+  const whyText = input.reversal
+    ? `to ride a turn: ${turnMadeText(input.reversal, params, `, so no ${above ? 'put' : 'call'} was bought`)}. `
+    : `to ride the day's move: ${candidate.index} futures were ` +
+      `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. `;
   return finish(
     `Bought ${lots} lot${lots === 1 ? '' : 's'} (${candidate.lotSize * lots} units) of ${describeContract(candidate)} at ${formatInr(fillPrice)} ` +
-      `at ${formatIstTime(input.now)}${besideText} to ride the day's move: ${candidate.index} futures were ` +
-      `${above ? 'above' : 'below'} the day's average traded price, so the move so far is ${above ? 'up' : 'down'}. ` +
+      `at ${formatIstTime(input.now)}${besideText} ${whyText}` +
       stocksText +
       `It was the option priced nearest ${formatInr(params.rider.targetPremium)} that passed our checks. ` +
       strongText +

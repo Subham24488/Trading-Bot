@@ -11,7 +11,9 @@ import type { IndexReading } from './signals.js';
  * VWAP rider: a second setup beside the bot's own entries. While the bot is flat, at
  * `rider.checkMinute` it buys the side of VWAP the future is on (calls above, puts below), the
  * strike nearest `rider.targetPremium`, unless the biggest NIFTY stocks are moving the other way
- * (`rider.bigStocks`). For its first `minHoldMinutes` only its stop-loss can sell it: the option
+ * (`rider.bigStocks`) or NIFTY already turned against that side here this month
+ * (`rider.blockAtTurnLevels`, turnLevels.ts); after such a block it buys the other side once NIFTY
+ * has turned here again. For its first `minHoldMinutes` only its stop-loss can sell it: the option
  * `stopLossPct` under its buy price, moved up when the index reaches the option wall (`wallExit`,
  * read again at every 5-minute review). After that it is sold at the first of: that stop-loss (also
  * raised by the profit lock once `lockFromInr` up), the future closing on the wrong side of VWAP at
