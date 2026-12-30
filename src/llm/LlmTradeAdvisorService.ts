@@ -1772,7 +1772,7 @@ export class LlmTradeAdvisorService {
     const replay = this.simulationId !== undefined;
     if (!trade) {
       const none = { option: null, price: null, stopLoss: null, updatedStopLoss: null };
-      return { action, ...none, profitInr: null, replay };
+      return { action, trader: null, ...none, profitInr: null, replay };
     }
     const { position, price, profitInr } = trade;
     // The stop-loss of the buy, before a profit lock or the option wall moved it up.
@@ -1781,6 +1781,7 @@ export class LlmTradeAdvisorService {
     const stopNow = stopTriggerPrice(position, this.params, now);
     return {
       action,
+      trader: isRiderTrade(position) ? 'Rider' : 'Bot',
       option: optionName(position),
       price,
       stopLoss,
@@ -2703,6 +2704,7 @@ export class LlmTradeAdvisorService {
       trade: { position, price: exitPrice, profitInr: netPnlInr },
       symbol: position.symbol,
       tuuid: position.tuuid,
+      setup: position.setup ?? 'bot',
       reason: input.reason,
       exitPrice,
       priceSource,

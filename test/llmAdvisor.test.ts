@@ -3133,7 +3133,15 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       const stopLoss = buy?.marketSnapshot.position?.premiumStop as number;
       const option = 'NIFTY 27 OCT 24800 CE';
       const none = { updatedStopLoss: null, profitInr: null, replay: false };
-      expect(terminal()).toEqual({ action: 'BUY', option, price: entry, stopLoss, ...none });
+      const trader = 'Rider';
+      expect(terminal()).toEqual({
+        action: 'BUY',
+        trader,
+        option,
+        price: entry,
+        stopLoss,
+        ...none,
+      });
 
       at(entry + 60);
       vi.setSystemTime(ist('2026-10-21', '10:20'));
@@ -3467,6 +3475,27 @@ describe('LlmTradeAdvisorService VWAP rider', () => {
       return { ...scenario, bot, entry, at, cycle, ten, rider };
     }
     const actions = (list: RiderRow[]) => list.map((row) => [row.action, row.tuuid]);
+
+    it('logs whose trade each line is about, also with both open', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const { logger, entry, at, cycle } = await atTen();
+        at(entry - 25);
+        await cycle('10:05');
+        const lines = logger.info.mock.calls.flatMap(([details]) =>
+          details?.terminal ? [[details.action, details.terminal.trader, details.setup]] : [],
+        );
+        expect(lines).toEqual([
+          ['BUY', 'Bot', 'bot'],
+          ['HOLD', 'Bot', 'bot'],
+          ['BUY', 'Rider', 'vwap-rider'],
+          ['EXIT', 'Bot', 'bot'],
+          ['HOLD', 'Rider', 'vwap-rider'],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('buys at 10:00 all the same, even the same option, and each is sold on its own', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });

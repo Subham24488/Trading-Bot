@@ -8,7 +8,7 @@ import { formatExpiry, formatInr, formatSignedInr } from '../strategy/rationale.
  * `LOG_LEVEL=debug` the server prints every log line in full instead (server.ts). Each line starts
  * with the time (IST).
  *
- *   10:00 - BUY  - NIFTY 29 DEC 25700 PE - ₹293.52 - SL ₹240.65 - Updated SL none - P/L none
+ *   10:00 - BUY  - Rider - NIFTY 29 DEC 25700 PE - ₹293.52 - SL ₹240.65 - Updated SL none - P/L none
  *   10:05 - SKIP - No option bought - Blocked by chasing - Score −5 - Would buy NIFTY 29 DEC 25700 PE
  */
 
@@ -25,6 +25,8 @@ export type SkippedBuy = {
 /** One decision for the terminal. null means there is none (yet). */
 export type TerminalDecision = {
   action: 'BUY' | 'HOLD' | 'EXIT' | 'SKIP';
+  /** Whose trade it is: the VWAP rider's or the bot's own; null on a SKIP. */
+  trader: 'Rider' | 'Bot' | null;
   /** The option bought; null on a SKIP. */
   option: string | null;
   /** The buy price, the sell price, or on a HOLD the option's price now. */
@@ -58,15 +60,18 @@ export function optionName(
 }
 
 /**
- * Action - option - price - stop-loss - updated stop-loss - profit or loss. A SKIP has none of
- * those: action - blocked by - score - the option it would have bought.
+ * Action - rider or bot - option - price - stop-loss - updated stop-loss - profit or loss. A SKIP
+ * has none of those: action - blocked by - score - the option it would have bought.
  */
 export function decisionLine(decision: TerminalDecision, useColor: boolean): string {
   const paint = (text: string, color: keyof typeof COLORS) =>
     useColor ? `\u001b[${COLORS[color]}m${text}\u001b[39m` : text;
   const rupees = (value: number | null) => (value === null ? 'none' : formatInr(value));
-  const { option, profitInr, skipped } = decision;
+  const { trader, option, profitInr, skipped } = decision;
   const parts = [paint(decision.action.padEnd(4), 'cyan')];
+  if (trader !== null) {
+    parts.push(paint(trader.padEnd(5), 'cyan'));
+  }
   if (option === null) {
     parts.push(paint('No option bought', 'white'));
     if (skipped) {

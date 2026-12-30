@@ -10,6 +10,7 @@ import {
 
 const hold: TerminalDecision = {
   action: 'HOLD',
+  trader: 'Rider',
   option: 'NIFTY 29 DEC 25700 PE',
   price: 348.3,
   stopLoss: 240.65,
@@ -19,6 +20,7 @@ const hold: TerminalDecision = {
 };
 const skip: TerminalDecision = {
   action: 'SKIP',
+  trader: null,
   option: null,
   price: null,
   stopLoss: null,
@@ -38,9 +40,12 @@ const GREEN = 32;
 const logged = (entry: Record<string, unknown>) => `${JSON.stringify({ level: 30, ...entry })}\n`;
 
 describe('decisionLine', () => {
-  it('shows action, option, price, stop-loss, updated stop-loss and profit, in that order', () => {
+  it('shows action, rider or bot, option, price, stop-loss, updated stop-loss and profit, in that order', () => {
     expect(decisionLine(hold, false)).toBe(
-      'HOLD - NIFTY 29 DEC 25700 PE - ₹348.30 - SL ₹240.65 - Updated SL ₹326.39 - P/L +₹3,453.45',
+      'HOLD - Rider - NIFTY 29 DEC 25700 PE - ₹348.30 - SL ₹240.65 - Updated SL ₹326.39 - P/L +₹3,453.45',
+    );
+    expect(decisionLine({ ...hold, trader: 'Bot' }, false)).toContain(
+      'HOLD - Bot   - NIFTY 29 DEC 25700 PE - ',
     );
   });
 
@@ -53,7 +58,7 @@ describe('decisionLine', () => {
       profitInr: null,
     };
     expect(decisionLine(buy, false)).toBe(
-      'BUY  - NIFTY 29 DEC 25700 PE - ₹293.52 - SL ₹240.65 - Updated SL none - P/L none',
+      'BUY  - Rider - NIFTY 29 DEC 25700 PE - ₹293.52 - SL ₹240.65 - Updated SL none - P/L none',
     );
   });
 
@@ -94,10 +99,11 @@ describe('decisionLine', () => {
     expect(decisionLine({ ...skip, replay: true }, false)).toBe('SKIP - No option bought (replay)');
   });
 
-  it('colours the action cyan, the option white, the price yellow and both stop-losses red', () => {
+  it('colours the action and rider or bot cyan, the option white, the price yellow and both stop-losses red', () => {
     expect(decisionLine(hold, true)).toBe(
       [
         color(CYAN, 'HOLD'),
+        color(CYAN, 'Rider'),
         color(WHITE, 'NIFTY 29 DEC 25700 PE'),
         color(YELLOW, '₹348.30'),
         color(RED, 'SL ₹240.65'),
